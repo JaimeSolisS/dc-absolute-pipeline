@@ -17,7 +17,7 @@ def prepare_volume_records(volumes, run_id, extracted_at):
 
     return records
 
-def load_bronze_records(client, records, table_id):
+def append_records(client, records, table_id):
 
     table = client.get_table(table_id)
 
@@ -49,7 +49,7 @@ def persist_record_changes(client: bigquery.Client, changes: dict[str, list[dict
 
     records = prepare_records(changed_records, run_id, extracted_at)
 
-    job = load_bronze_records(client, records, table_id)
+    job = append_records(client, records, table_id)
 
     return job.output_rows
  
