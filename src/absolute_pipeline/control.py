@@ -3,7 +3,7 @@ import json
 from absolute_pipeline.utils import calculate_record_hash
 from datetime import datetime as DateTime
 
-def get_control_state( client: bigquery.Client, table_id: str) -> dict[int, dict]:
+def get_control_state( client: bigquery.Client, table_id: str, key_field: str = "volume_id") -> dict[int, dict]:
 
     query = f"""
         SELECT *
@@ -13,7 +13,7 @@ def get_control_state( client: bigquery.Client, table_id: str) -> dict[int, dict
     query_job = client.query(query)
     results = query_job.result()
 
-    control_state = { row["volume_id"]: dict(row) for row in results}
+    control_state = { row[key_field]: dict(row) for row in results}
 
     return control_state
 
@@ -78,7 +78,7 @@ def load_staging_records(client: bigquery.Client, records: list[dict], table_id:
         print(job.errors)
         return job
 
-def detect_volume_changes(volumes: list[dict], control_state: dict[int, dict]) -> dict[str, list[dict]]:
+def detect_record_changes(records: list[dict], control_state: dict[int, dict], key_field: str = "id") -> dict[str, list[dict]]:
 
     changes = {
         "new": [],
@@ -86,26 +86,25 @@ def detect_volume_changes(volumes: list[dict], control_state: dict[int, dict]) -
         "unchanged": []
     }
 
-    for volume in volumes:
+    for record in records:
 
-        # Get volume ID
-        volume_id= volume["id"]
+        record_id = record[key_field]
 
         # Calculate incoming record hash
-        volume_hash = calculate_record_hash(volume)
+        record_hash = calculate_record_hash(record)
 
         # Get previous state
-        previous_state = control_state.get(volume_id)
+        previous_state = control_state.get(record_id)
 
-        # Classify volume
+        # Classify record
         if previous_state is None:
-            changes["new"].append(volume)
+            changes["new"].append(record)
 
-        elif volume_hash != previous_state["record_hash"]:
-            changes["updated"].append(volume)
+        elif record_hash != previous_state["record_hash"]:
+            changes["updated"].append(record)
 
         else:
-            changes["unchanged"].append(volume)
+            changes["unchanged"].append(record)
 
     return changes
 
