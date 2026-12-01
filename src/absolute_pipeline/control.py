@@ -254,6 +254,7 @@ def update_volume_control_state(client: bigquery.Client, changes: dict[str, list
         client=client,
         control_table_id=control_table_id,
         staging_table_id=staging_table_id,
+        key_field="volume_id"
     )
     
     if affected_rows != len(control_records):
@@ -262,5 +263,100 @@ def update_volume_control_state(client: bigquery.Client, changes: dict[str, list
             f"expected {len(control_records)}, "
             f"affected {affected_rows}"
         )
+
+    return affected_rows
+
+def prepare_issue_control_updates(changes: dict[str, list[dict]], control_state: dict[int, dict], run_id: str, extracted_at: DateTime,
+) -> list[dict]:
+
+    records = []
+    timestamp = extracted_at.isoformat()
+
+    for issue in changes["unchanged"]:
+        issue_id = issue["id"]
+
+        previous_state = control_state[issue_id]
+
+        record = previous_state.copy()
+
+        record["last_checked_at"] = extracted_at.isoformat()
+        record["run_id"] = run_id
+
+        for field in ["source_updated_at", "last_fetched_at"]:
+            if isinstance(record[field], DateTime):
+                record[field] = record[field].isoformat()
+
+        records.append(record)
+
+    changed_issues = changes["new"] + changes["updated"]
+
+    for issue in changed_issues:
+        issue_id = issue["id"]
+        volume_id = issue["volume"]["id"]
+
+        record = {
+            "issue_id": issue_id,
+            "volume_id": volume_id,
+            "source_updated_at": None,
+            "last_checked_at": timestamp,
+            "last_fetched_at": timestamp,
+            "record_hash": calculate_record_hash(issue),
+            "run_id": run_id,
+        }
+
+    records.append(record)
+
+
+    return records
+
+def merge_control_records(client: bigquery.Client, control_table_id: str, staging_table_id: str, key_field: str) -> int:
+
+    control_table = client.get_table(control_table_id)
+    staging_table = client.get_table(staging_table_id)
+
+    columns = [column.name for column in control_table.schema]
+    update_columns = [column for column in columns if column != key_field]
+
+    if control_table.schema != staging_table.schema:
+        raise ValueError("Control and staging schemas do not match")
+
+    if key_field not in columns:
+        raise ValueError(f"Key field '{key_field}' not found in schema")
+
+    if not update_columns:
+        raise ValueError("No columns available for update")
+
+    update_clause = ",\n".join(
+        f"T.{column} = S.{column}"
+        for column in update_columns
+    )
+
+    insert_columns = ", ".join(columns)
+
+    insert_values = ", ".join(
+        f"S.{column}"
+        for column in columns
+    )
+
+    merge_query = f"""
+        MERGE `{control_table_id}` AS T
+        USING `{staging_table_id}` AS S
+        ON T.{key_field} = S.{key_field}
+
+        WHEN MATCHED THEN
+            UPDATE SET
+                {update_clause}
+
+        WHEN NOT MATCHED THEN
+            INSERT ({insert_columns})
+            VALUES ({insert_values});
+    """
+
+    merge_job = client.query(merge_query)
+    merge_job.result()
+
+    affected_rows = merge_job.num_dml_affected_rows
+
+    print(f"Affected rows: {affected_rows}")
 
     return affected_rows
