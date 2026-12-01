@@ -68,6 +68,25 @@ def fetch_paginated_results(
     return all_results
 
 
+def fetch_issues( api_key: str, base_url: str, volume_ids: list[int], request_delay: float = 2.0) -> list[dict]: 
+
+    all_issues = []
+    for index, volume_id in enumerate(volume_ids):
+        filters = f"volume:{volume_id}"
+        print(f"Fetching volume {volume_id} "f"({index + 1}/{len(volume_ids)})")
+        issues = fetch_paginated_results(api_key,base_url,"issues/",filters)
+        all_issues.extend(issues)
+
+        if index < len(volume_ids) - 1:
+            time.sleep(request_delay)
+        
+        time.sleep(request_delay)
+
+    print(f"Total issues fetched: {len(all_issues)}")
+    return all_issues
+
+
+
 
 
 
