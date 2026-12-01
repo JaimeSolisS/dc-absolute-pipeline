@@ -3,27 +3,60 @@ from uuid import uuid4
 from google.cloud import bigquery
 from absolute_pipeline.ingestion import append_records
 
-def prepare_api_usage_record(
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+
+def prepare_reservation_records(
     run_id: str,
     source: str,
     resource: str,
-    requested_at: datetime,
-    status_code: int | None = None,
-    api_status_code: int | None = None,
-    duration_ms: int | None = None
-) -> dict:
-    record = {
-        "request_id": str(uuid4()),
-        "run_id": run_id,
-        "source": source,
-        "resource": resource,
-        "requested_at": requested_at.isoformat(),
-        "status_code": status_code,
-        "api_status_code": api_status_code,
-        "duration_ms": duration_ms
-    }
+    batch_size: int = 10,
+    reservation_minutes: int = 5,
+    window_minutes: int = 60
+) -> list[dict]:
 
-    return record
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    if reservation_minutes <= 0:
+        raise ValueError("reservation_minutes must be positive")
+
+    if window_minutes <= 0:
+        raise ValueError("window_minutes must be positive")
+
+    reserved_at = datetime.now(timezone.utc)
+
+    send_deadline_at = reserved_at + timedelta(
+        minutes=reservation_minutes
+    )
+
+    reservation_expires_at = send_deadline_at + timedelta(
+        minutes=window_minutes
+    )
+
+    records = []
+
+    for _ in range(batch_size):
+
+        record = {
+            "request_id": str(uuid4()),
+            "run_id": run_id,
+            "source": source,
+            "resource": resource,
+            "reserved_at": reserved_at.isoformat(),
+            "send_deadline_at": send_deadline_at.isoformat(),
+            "reservation_expires_at": reservation_expires_at.isoformat(),
+            "requested_at": None,
+            "status": "reserved",
+            "status_code": None,
+            "api_status_code": None,
+            "duration_ms": None
+        }
+
+        records.append(record)
+
+    return records
 
 def persist_api_usage_records(
     client: bigquery.Client,
@@ -55,18 +88,28 @@ def get_recent_api_usage(
         raise ValueError("window_minutes must be positive")
 
     query = f"""
+        WITH request_expirations AS (
+            SELECT
+                request_id,
+                resource,
+                CASE
+                    WHEN requested_at IS NULL
+                        THEN reservation_expires_at
+                    ELSE TIMESTAMP_ADD(
+                        requested_at,
+                        INTERVAL @window_minutes MINUTE
+                    )
+                END AS expires_at
+            FROM `{table_id}`
+            WHERE source = @source
+        )
+
         SELECT
             resource,
             COUNT(DISTINCT request_id) AS request_count,
-            MIN(requested_at) AS oldest_request_at,
-            MAX(requested_at) AS latest_request_at
-        FROM `{table_id}`
-        WHERE source = @source
-            AND requested_at > TIMESTAMP_SUB(
-                CURRENT_TIMESTAMP(),
-                INTERVAL @window_minutes MINUTE
-            )
-            AND requested_at <= CURRENT_TIMESTAMP()
+            MIN(expires_at) AS next_available_at
+        FROM request_expirations
+        WHERE expires_at > CURRENT_TIMESTAMP()
         GROUP BY resource
     """
 

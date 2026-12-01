@@ -3,6 +3,11 @@ import time
 
 from google.cloud import bigquery
 from absolute_pipeline.api_usage import get_recent_api_usage
+from absolute_pipeline.api_usage import (
+    get_recent_api_usage,
+    prepare_reservation_records,
+    persist_api_usage_records
+)
 
 def calculate_available_budget(
     usage: dict[str, dict],
@@ -21,27 +26,19 @@ def calculate_available_budget(
 def calculate_wait_time(
     usage: dict[str, dict],
     resource: str,
-    request_limit: int = 180,
-    window_minutes: int = 60
+    request_limit: int = 180
 ) -> float:
-
-    if window_minutes <= 0:
-        raise ValueError("window_minutes must be positive")
 
     available_budget = calculate_available_budget(usage, resource, request_limit)
 
     if available_budget > 0:
-        return 0
+        return 0.0
 
-    oldest_request_at = usage[resource]["oldest_request_at"]
-
-    expires_at = oldest_request_at + timedelta(
-        minutes=window_minutes
-    )
+    next_available_at = usage[resource]["next_available_at"]
 
     now = datetime.now(timezone.utc)
 
-    wait_time = (expires_at - now).total_seconds()
+    wait_time = (next_available_at - now).total_seconds()
 
     return max(0.0, wait_time)
 
@@ -63,7 +60,7 @@ def wait_for_available_budget(
         if available_budget > 0:
             return available_budget
 
-        wait_time = calculate_wait_time(api_usage, resource, request_limit, window_minutes)
+        wait_time = calculate_wait_time(api_usage, resource, request_limit)
 
         sleep_seconds = max(1.0, wait_time)
 
@@ -72,3 +69,55 @@ def wait_for_available_budget(
             )
 
         time.sleep(sleep_seconds)
+
+def reserve_request_batch(
+    client: bigquery.Client,
+    table_id: str,
+    run_id: str,
+    source: str,
+    resource: str,
+    request_limit: int = 180,
+    batch_size: int = 10,
+    reservation_minutes: int = 5,
+    window_minutes: int = 60
+) -> list[dict]:
+
+    if request_limit <= 0:
+        raise ValueError("request_limit must be positive")
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    if reservation_minutes <= 0:
+        raise ValueError("reservation_minutes must be positive")
+
+    if window_minutes <= 0:
+        raise ValueError("window_minutes must be positive")
+
+    available_budget = wait_for_available_budget(
+        client=client,
+        table_id=table_id,
+        source=source,
+        resource=resource,
+        request_limit=request_limit,
+        window_minutes=window_minutes
+    )
+
+    effective_batch_size = min(batch_size, available_budget)
+
+    records = prepare_reservation_records(
+        run_id=run_id,
+        source=source,
+        resource=resource,
+        batch_size=effective_batch_size,
+        reservation_minutes=reservation_minutes,
+        window_minutes=window_minutes
+    )
+
+    persist_api_usage_records(
+        client=client,
+        records=records,
+        table_id=table_id
+    )
+
+    return records
