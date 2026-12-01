@@ -1,5 +1,6 @@
 from google.cloud import bigquery
 import datetime
+from collections.abc import Callable
 
 def prepare_volume_records(volumes, run_id, extracted_at):
     records = []
@@ -39,14 +40,14 @@ def load_bronze_records(client, records, table_id):
     print(f"Errors: {job.errors}")
     return job
 
-def persist_volume_changes(client: bigquery.Client, changes: dict[str, list[dict]], table_id: str, run_id: str,extracted_at: datetime) -> int:
+def persist_record_changes(client: bigquery.Client, changes: dict[str, list[dict]], table_id: str, run_id: str, extracted_at: datetime, prepare_records: Callable) -> int:
 
-    changed_volumes = changes["new"] + changes["updated"]
+    changed_records = changes["new"] + changes["updated"]
 
-    if not changed_volumes:
+    if not changed_records:
         return 0
 
-    records = prepare_volume_records(changed_volumes, run_id, extracted_at)
+    records = prepare_records(changed_records, run_id, extracted_at)
 
     job = load_bronze_records(client, records, table_id)
 

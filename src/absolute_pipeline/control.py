@@ -59,24 +59,27 @@ def prepare_control_records(volumes: list[dict],tracked_volume_ids: set[int]) ->
     return records
 
 def load_staging_records(client: bigquery.Client, records: list[dict], table_id: str):
+
+    table = client.get_table(table_id)
+    
     # Configure the load job
-        job_config = bigquery.LoadJobConfig(
-            schema=client.get_table(table_id).schema,
-            write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE
-        )
-    
-        # Submit the load job
-        job = client.load_table_from_json(json_rows=records, destination=table_id, job_config=job_config)
-    
-        # Wait for completion
-        job.result()
-    
-        # Print the number of loaded rows
-        print(job.job_id)
-        print(job.state)
-        print(job.output_rows)
-        print(job.errors)
-        return job
+    job_config = bigquery.LoadJobConfig(
+        schema=table.schema,
+        write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE
+    )
+
+    # Submit the load job
+    job = client.load_table_from_json(json_rows=records, destination=table_id, job_config=job_config)
+
+    # Wait for completion
+    job.result()
+
+    # Print the number of loaded rows
+    print(f"Job ID: {job.job_id}")
+    print(f"State: {job.state}")
+    print(f"Loaded rows: {job.output_rows}")
+    print(f"Errors: {job.errors}")
+    return job
 
 def detect_record_changes(records: list[dict], control_state: dict[int, dict], key_field: str = "id") -> dict[str, list[dict]]:
 
