@@ -304,7 +304,7 @@ def prepare_issue_control_updates(changes: dict[str, list[dict]], control_state:
             "run_id": run_id,
         }
 
-    records.append(record)
+        records.append(record)
 
 
     return records
