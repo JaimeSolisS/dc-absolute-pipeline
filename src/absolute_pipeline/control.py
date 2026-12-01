@@ -360,3 +360,47 @@ def merge_control_records(client: bigquery.Client, control_table_id: str, stagin
     print(f"Affected rows: {affected_rows}")
 
     return affected_rows
+
+def update_issue_control_state(client: bigquery.Client, changes: dict[str, list[dict]], control_state: dict[int, dict], control_table_id: str, staging_table_id: str, run_id: str, extracted_at: DateTime) -> int:
+
+    control_records = prepare_issue_control_updates(
+        changes=changes,
+        control_state=control_state,
+        run_id=run_id,
+        extracted_at=extracted_at,
+    )
+
+    print(f"Prepared control records: {len(control_records)}")
+
+    if not control_records:
+        return 0
+
+
+    staging_job = load_staging_records(
+        client=client,
+        records=control_records,
+        table_id=staging_table_id,
+    )
+
+    if staging_job.output_rows != len(control_records):
+        raise RuntimeError(
+            f"Staging row count mismatch: "
+            f"expected {len(control_records)}, "
+            f"loaded {staging_job.output_rows}"
+        )
+
+    affected_rows = merge_control_records(
+        client=client,
+        control_table_id=control_table_id,
+        staging_table_id=staging_table_id,
+        key_field="issue_id"
+    )
+    
+    if affected_rows != len(control_records):
+        raise RuntimeError(
+            f"MERGE row count mismatch: "
+            f"expected {len(control_records)}, "
+            f"affected {affected_rows}"
+        )
+
+    return affected_rows
