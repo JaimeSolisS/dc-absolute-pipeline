@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import time
+from collections import deque
 
 from google.cloud import bigquery
 from absolute_pipeline.api_usage import get_recent_api_usage
@@ -8,6 +9,59 @@ from absolute_pipeline.api_usage import (
     prepare_reservation_records,
     persist_api_usage_records
 )
+
+class ReservationPool:
+
+    def __init__(
+        self,
+        client: bigquery.Client,
+        table_id: str,
+        run_id: str,
+        source: str,
+        resource: str,
+        request_limit: int = 180,
+        batch_size: int = 10,
+        reservation_minutes: int = 5,
+        window_minutes: int = 60
+    ):
+        self.client = client
+        self.table_id = table_id
+        self.run_id = run_id
+        self.source = source
+        self.resource = resource
+        self.request_limit = request_limit
+        self.batch_size = batch_size
+        self.reservation_minutes = reservation_minutes
+        self.window_minutes = window_minutes
+
+        self._reservations: deque[dict] = deque()
+
+
+    def _discard_expired(self) -> None:
+        while self._reservations:
+            now = datetime.now(timezone.utc)
+            reservation = self._reservations[0]
+            deadline = datetime.fromisoformat(reservation["send_deadline_at"])
+            if now >= deadline:
+                self._reservations.popleft()
+            else:
+                break
+
+    def _refill(self) -> None:
+        records = reserve_request_batch(self.client, self.table_id, self.run_id, self.source, self.resource, self.request_limit, self.batch_size, self.reservation_minutes, self.window_minutes)
+
+        self._reservations.extend(records)
+
+    def acquire(self) -> dict:
+
+        while True:
+            self._discard_expired()
+
+            if self._reservations:
+                return self._reservations.popleft()
+
+            self._refill()
+
 
 def calculate_available_budget(
     usage: dict[str, dict],
@@ -121,3 +175,4 @@ def reserve_request_batch(
     )
 
     return records
+
