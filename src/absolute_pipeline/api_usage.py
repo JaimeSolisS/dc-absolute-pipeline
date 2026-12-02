@@ -231,4 +231,33 @@ def update_request_results(
         )
 
     return affected_rows
+
+def flush_pending_results(
+    client: bigquery.Client,
+    pending_results: list[dict],
+    table_id: str,
+    staging_table_id: str,
+    batch_size: int = 10,
+    force: bool = False
+) -> int:
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than zero")
+
+    if not pending_results:
+        return 0
+
+    if not force and len(pending_results) < batch_size:
+        return 0
+
+    updated_rows = update_request_results(
+        client=client,
+        records=pending_results,
+        table_id=table_id,
+        staging_table_id=staging_table_id
+    )
+
+    pending_results.clear()
+
+    return updated_rows
     
