@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import uuid4
 from google.cloud import bigquery
 from absolute_pipeline.ingestion import append_records
+from absolute_pipeline.control import load_staging_records
 
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -137,4 +138,97 @@ def get_recent_api_usage(
 
     return records
        
+
+def prepare_request_result(
+    reservation: dict,
+    requested_at: datetime,
+    status_code: int | None,
+    api_status_code: int | None,
+    duration_ms: int
+) -> dict:
+    if reservation["status"] != "reserved":
+        raise ValueError("Reservation must have reserved status")
+
+    if duration_ms < 0:
+        raise ValueError("duration_ms cannot be negative")
+
+    if requested_at.tzinfo is None or requested_at.utcoffset() is None:
+        raise ValueError("requested_at must be timezone-aware")
+
+    record = reservation.copy()
+
+    record["requested_at"] = requested_at.isoformat()
+    record["status_code"] = status_code
+    record["api_status_code"] = api_status_code
+    record["duration_ms"] = duration_ms
+
+    record["status"] = (
+        "completed"
+        if status_code == 200 and api_status_code == 1
+        else "failed"
+    )
+
+    return record
+
+def update_request_results(
+    client: bigquery.Client,
+    records: list[dict],
+    table_id: str,
+    staging_table_id: str
+) -> int:
+
+    if not records:
+        return 0
+
+    request_ids = [record["request_id"] for record in records]
+
+    if len(request_ids) != len(set(request_ids)):
+        raise ValueError("Duplicate request IDs found")
+
+    for record in records:
+
+        if record["status"] not in {"completed", "failed"}:
+            raise ValueError("Invalid request status")
+
+        if record["requested_at"] is None:
+            raise ValueError("requested_at cannot be None")
+
+    job = load_staging_records(
+        client=client,
+        records=records,
+        table_id=staging_table_id
+    )
+
+    if job.output_rows != len(records):
+        raise RuntimeError(
+            f"Expected {len(records)} staging records, "
+            f"but loaded {job.output_rows}"
+        )
+
+    query = f"""
+        MERGE `{table_id}` AS T
+        USING `{staging_table_id}` AS S
+        ON T.request_id = S.request_id
+
+        WHEN MATCHED AND T.status = 'reserved' THEN
+            UPDATE SET
+                T.requested_at = S.requested_at,
+                T.status = S.status,
+                T.status_code = S.status_code,
+                T.api_status_code = S.api_status_code,
+                T.duration_ms = S.duration_ms
+    """
+
+    query_job = client.query(query)
+    query_job.result()
+
+    affected_rows = query_job.num_dml_affected_rows
+
+    if affected_rows != len(records):
+        raise RuntimeError(
+            f"Expected {len(records)} updated records, "
+            f"but updated {affected_rows}"
+        )
+
+    return affected_rows
     
