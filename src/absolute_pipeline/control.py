@@ -111,60 +111,86 @@ def detect_record_changes(records: list[dict], control_state: dict[int, dict], k
 
     return changes
 
-def prepare_volume_control_updates(changes: dict[str, list[dict]], control_state: dict[int, dict], tracked_volume_ids: set[int], run_id: str, extracted_at: DateTime,
+def prepare_volume_control_updates(
+    changes: dict[str, list[dict]],
+    control_state: dict[int, dict],
+    tracked_volume_ids: set[int],
+    run_id: str,
+    extracted_at: DateTime
 ) -> list[dict]:
 
     records = []
     timestamp = extracted_at.isoformat()
 
+    # Unchanged volumes
     for volume in changes["unchanged"]:
-        volume_id = volume["id"]
 
+        volume_id = volume["id"]
         previous_state = control_state[volume_id]
 
         record = previous_state.copy()
 
-        record["last_checked_at"] = extracted_at.isoformat()
+        record["last_checked_at"] = timestamp
         record["run_id"] = run_id
 
-        for field in ["source_updated_at", "last_fetched_at"]:
+        for field in [
+            "source_updated_at",
+            "last_fetched_at",
+            "issues_last_synced_at"
+        ]:
             if isinstance(record[field], DateTime):
                 record[field] = record[field].isoformat()
 
         records.append(record)
 
+    # New and updated volumes
     changed_volumes = changes["new"] + changes["updated"]
 
     for volume in changed_volumes:
+
         volume_id = volume["id"]
-
         previous_state = control_state.get(volume_id)
+        last_issue = volume.get("last_issue") or {}
 
-        for volume in changed_volumes:
-            volume_id = volume["id"]
-            previous_state = control_state.get(volume_id)
+        if previous_state is None:
+            is_tracked = volume_id in tracked_volume_ids
+            issues_last_synced_at = None
+            issues_synced_volume_hash = None
 
-            last_issue = volume.get("last_issue") or {}
+        else:
+            is_tracked = previous_state["is_tracked"]
 
-            # Preserve existing tracking decisions
-            if previous_state is None:
-                is_tracked = volume_id in tracked_volume_ids
-            else:
-                is_tracked = previous_state["is_tracked"]
+            issues_last_synced_at = previous_state[
+                "issues_last_synced_at"
+            ]
 
-            record = {
-                "volume_id": volume_id,
-                "issue_count": volume.get("count_of_issues"),
-                "last_issue_id": last_issue.get("id"),
-                "source_updated_at": None,
-                "last_checked_at": timestamp,
-                "last_fetched_at": timestamp,
-                "record_hash": calculate_record_hash(volume),
-                "is_tracked": is_tracked,
-                "run_id": run_id,
-            }
+            issues_synced_volume_hash = previous_state[
+                "issues_synced_volume_hash"
+            ]
+
+        if isinstance(issues_last_synced_at, DateTime):
+            issues_last_synced_at = (
+                issues_last_synced_at.isoformat()
+            )
+
+        record = {
+            "volume_id": volume_id,
+            "issue_count": volume.get("count_of_issues"),
+            "last_issue_id": last_issue.get("id"),
+            "source_updated_at": None,
+            "last_checked_at": timestamp,
+            "last_fetched_at": timestamp,
+            "record_hash": calculate_record_hash(volume),
+            "is_tracked": is_tracked,
+            "run_id": run_id,
+            "issues_sync_pending": is_tracked,
+            "issues_last_synced_at": issues_last_synced_at,
+            "issues_synced_volume_hash": issues_synced_volume_hash
+        }
 
         records.append(record)
+
+    return records
 
 
     return records
@@ -279,10 +305,10 @@ def prepare_issue_control_updates(changes: dict[str, list[dict]], control_state:
 
         record = previous_state.copy()
 
-        record["last_checked_at"] = extracted_at.isoformat()
+        record["last_checked_at"] = timestamp
         record["run_id"] = run_id
 
-        for field in ["source_updated_at", "last_fetched_at"]:
+        for field in ["source_updated_at", "last_fetched_at", "details_last_synced_at"]:
             if isinstance(record[field], DateTime):
                 record[field] = record[field].isoformat()
 
@@ -291,8 +317,21 @@ def prepare_issue_control_updates(changes: dict[str, list[dict]], control_state:
     changed_issues = changes["new"] + changes["updated"]
 
     for issue in changed_issues:
+
         issue_id = issue["id"]
         volume_id = issue["volume"]["id"]
+
+        previous_state = control_state.get(issue_id)
+
+        if previous_state is None:
+            details_last_synced_at = None
+            details_synced_issue_hash = None
+        else:
+            details_last_synced_at = previous_state["details_last_synced_at"]
+            details_synced_issue_hash = previous_state["details_synced_issue_hash"]
+
+            if isinstance(details_last_synced_at, DateTime):
+                details_last_synced_at = details_last_synced_at.isoformat()
 
         record = {
             "issue_id": issue_id,
@@ -302,10 +341,11 @@ def prepare_issue_control_updates(changes: dict[str, list[dict]], control_state:
             "last_fetched_at": timestamp,
             "record_hash": calculate_record_hash(issue),
             "run_id": run_id,
+            "details_sync_pending" : True,
+            "details_last_synced_at" : details_last_synced_at,
+            "details_synced_issue_hash" : details_synced_issue_hash
         }
-
         records.append(record)
-
 
     return records
 
@@ -401,6 +441,195 @@ def update_issue_control_state(client: bigquery.Client, changes: dict[str, list[
             f"MERGE row count mismatch: "
             f"expected {len(control_records)}, "
             f"affected {affected_rows}"
+        )
+
+    return affected_rows
+
+def get_pending_volumes(
+    client: bigquery.Client,
+    table_id: str
+) -> list[dict]:
+
+    query = f"""
+        SELECT volume_id, record_hash, issue_count
+        FROM `{table_id}`
+        WHERE is_tracked IS TRUE AND issues_sync_pending IS TRUE
+        ORDER BY volume_id
+    """
+
+    query_job = client.query(query)
+    results = query_job.result()
+
+    records = [dict(row) for row in results]
+   
+    return records
+
+def get_pending_issues(
+    client: bigquery.Client,
+    table_id: str
+) -> list[dict]:
+
+    query = f"""
+        SELECT issue_id, volume_id, record_hash
+        FROM `{table_id}`
+        WHERE details_sync_pending IS TRUE
+        ORDER BY volume_id, issue_id
+    """
+
+    query_job = client.query(query)
+    results = query_job.result()
+
+    records = [dict(row) for row in results]
+   
+    return records
+
+def mark_volumes_synced(
+    client: bigquery.Client,
+    table_id: str,
+    volumes: list[dict],
+    synced_at: DateTime
+) -> int:
+    if not volumes:
+        return 0
+
+    volume_ids = [volume['volume_id'] for volume in volumes]
+
+    if len(volume_ids) != len(set(volume_ids)):
+        raise ValueError("Duplicate volume IDs are not allowed")
+
+    volume_structs = []
+
+    for volume in volumes:
+
+        struct = bigquery.StructQueryParameter(
+            None,
+            bigquery.ScalarQueryParameter(
+                "volume_id", "INT64", volume["volume_id"]
+            ),
+            bigquery.ScalarQueryParameter(
+                "record_hash", "STRING", volume["record_hash"]
+            )
+        )
+
+        volume_structs.append(struct)
+
+    volume_parameter = bigquery.ArrayQueryParameter(
+        "volumes",
+        "STRUCT",
+        volume_structs
+    )
+
+    query = f"""
+    UPDATE `{table_id}` AS T
+    SET
+        issues_sync_pending = FALSE,
+        issues_last_synced_at = @synced_at,
+        issues_synced_volume_hash = S.record_hash
+    FROM UNNEST(@volumes) AS S
+    WHERE
+        T.volume_id = S.volume_id
+        AND T.record_hash = S.record_hash
+        AND T.is_tracked IS TRUE
+        AND T.issues_sync_pending IS TRUE
+    """
+
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[
+            volume_parameter,
+            bigquery.ScalarQueryParameter(
+                "synced_at", "TIMESTAMP", synced_at
+            )
+        ]
+    )
+
+    query_job = client.query(
+        query,
+        job_config=job_config
+    )
+
+    query_job.result()
+
+    affected_rows = query_job.num_dml_affected_rows
+
+    if affected_rows != len(volumes):
+        raise RuntimeError(    
+            f"Expected to synchronize {len(volumes)} volumes, "
+            f"but synchronized {affected_rows}")
+
+    return affected_rows
+
+def mark_issues_synced(
+    client: bigquery.Client,
+    table_id: str,
+    issues: list[dict],
+    synced_at: DateTime
+) -> int:
+
+    if not issues:
+        return 0
+
+    issue_ids = [issue["issue_id"] for issue in issues]
+
+    if len(issue_ids) != len(set(issue_ids)):
+        raise ValueError("Duplicate issue IDs are not allowed")
+
+    issue_structs = []
+
+    for issue in issues:
+
+        struct = bigquery.StructQueryParameter(
+            None,
+            bigquery.ScalarQueryParameter(
+                "issue_id", "INT64", issue["issue_id"]
+            ),
+            bigquery.ScalarQueryParameter(
+                "record_hash", "STRING", issue["record_hash"]
+            )
+        )
+
+        issue_structs.append(struct)
+
+    issue_parameter = bigquery.ArrayQueryParameter(
+        "issues",
+        "STRUCT",
+        issue_structs
+    )
+
+    query = f"""
+        UPDATE `{table_id}` AS T
+        SET
+            details_sync_pending = FALSE,
+            details_last_synced_at = @synced_at,
+            details_synced_issue_hash = S.record_hash
+        FROM UNNEST(@issues) AS S
+        WHERE
+            T.issue_id = S.issue_id
+            AND T.record_hash = S.record_hash
+            AND T.details_sync_pending IS TRUE
+    """
+
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[
+            issue_parameter,
+            bigquery.ScalarQueryParameter(
+                "synced_at", "TIMESTAMP", synced_at
+            )
+        ]
+    )
+
+    query_job = client.query(
+        query,
+        job_config=job_config
+    )
+
+    query_job.result()
+
+    affected_rows = query_job.num_dml_affected_rows
+
+    if affected_rows != len(issues):
+        raise RuntimeError(
+            f"Expected to synchronize {len(issues)} issues, "
+            f"but synchronized {affected_rows}"
         )
 
     return affected_rows
