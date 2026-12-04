@@ -633,3 +633,89 @@ def mark_issues_synced(
         )
 
     return affected_rows
+
+def prepare_issue_detail_control_updates(
+    changes: dict[str, list[dict]],
+    control_state: dict[int, dict],
+    run_id: str,
+    extracted_at: DateTime
+) -> list[dict]:
+
+    records = []
+
+    for detail in changes["unchanged"]:
+
+        issue_id = detail["id"]
+        record = control_state[issue_id].copy()
+
+        record["last_checked_at"] = extracted_at.isoformat()
+        record["run_id"] = run_id
+
+        for field in ["source_updated_at", "last_fetched_at"]:
+            if isinstance(record[field], DateTime):
+                record[field] = record[field].isoformat()
+
+        records.append(record)
+
+    for detail in changes["new"] + changes["updated"]:
+
+        record = {
+            "issue_id": detail["id"],
+            "volume_id": detail["volume"]["id"],
+            "source_updated_at": None,
+            "last_checked_at": extracted_at.isoformat(),
+            "last_fetched_at": extracted_at.isoformat(),
+            "record_hash": calculate_record_hash(detail),
+            "run_id": run_id
+        }
+
+        records.append(record)
+
+    return records
+
+def update_issue_detail_control_state(
+    client: bigquery.Client,
+    changes: dict[str, list[dict]],
+    control_state: dict[int, dict],
+    control_table_id: str,
+    staging_table_id: str,
+    run_id: str,
+    extracted_at: DateTime
+) -> int:
+
+    records = prepare_issue_detail_control_updates(
+        changes=changes,
+        control_state=control_state,
+        run_id=run_id,
+        extracted_at=extracted_at
+    )
+
+    if not records:
+        return 0
+
+    job = load_staging_records(
+        client=client,
+        records=records,
+        table_id=staging_table_id
+    )
+
+    if job.output_rows != len(records):
+        raise RuntimeError(
+            f"Expected {len(records)} staging rows, "
+            f"but loaded {job.output_rows}"
+        )
+
+    affected_rows = merge_control_records(
+        client=client,
+        control_table_id=control_table_id,
+        staging_table_id=staging_table_id,
+        key_field="issue_id"
+    )
+
+    if affected_rows != len(records):
+        raise RuntimeError(
+            f"Expected {len(records)} affected rows, "
+            f"but received {affected_rows}"
+        )
+
+    return affected_rows
