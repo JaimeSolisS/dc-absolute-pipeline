@@ -127,6 +127,124 @@ def fetch_issues( api_key: str, base_url: str, volume_ids: list[int],  pool: Res
     print(f"Total issues fetched: {len(all_issues)}")
     return all_issues
 
+def fetch_issue_details(
+    api_key: str,
+    base_url: str,
+    issue_id: int,
+    pool: ReservationPool,
+    pending_results: list[dict]
+) -> dict:
+
+    if not api_key:
+        raise ValueError("api_key cannot be empty")
+
+    if issue_id <= 0:
+        raise ValueError("issue_id must be positive")
+
+    if pool.resource != "issue":
+            raise ValueError("Reservation pool must use issue resource")
+
+    url = f"{base_url.rstrip('/')}/issue/4000-{issue_id}/"
+
+    headers = {
+            "User-Agent": "absolutePipeline"  
+        }   
+
+    params = {
+                "api_key": api_key,
+                "format": "json", 
+   }
+
+    data = execute_api_request(
+                url=url,
+                params=params,
+                headers=headers,
+                pool=pool,
+                pending_results=pending_results
+    )
+
+    flush_pending_results(
+                        client=pool.client,
+                        pending_results=pending_results,
+                        table_id=pool.table_id,
+                        staging_table_id=f"{pool.table_id}_staging",
+                        batch_size=pool.batch_size
+                    )
+
+    results = data.get("results")
+
+    if not isinstance(results, dict):
+         raise RuntimeError("Expected issue details to be a dictionary")
+
+    if results.get("id") != issue_id:
+        raise RuntimeError(
+        f"Expected issue ID {issue_id}, "
+        f"but received {results.get('id')}"
+    )
+
+    volume = results.get("volume")
+
+    if not isinstance(volume, dict):
+        raise RuntimeError(
+            f"Invalid volume object for issue {issue_id}"
+        )
+
+    volume_id = volume.get("id")
+
+    if type(volume_id) is not int or volume_id <= 0:
+        raise RuntimeError(
+            f"Invalid volume ID for issue {issue_id}: {volume_id}"
+        )
+
+    return results
+
+def fetch_pending_issue_details(
+    api_key: str,
+    base_url: str,
+    pending_issues: list[dict],
+    pool: ReservationPool,
+    pending_results: list[dict],
+    request_delay: float = 2.0
+) -> list[dict]:
+
+    if request_delay < 0:
+        raise ValueError("request_delay cannot be negative")
+
+    if pool.resource != "issue":
+        raise ValueError("Reservation pool must use issue resource")
+
+    all_results = []
+
+    for index, issue in enumerate(pending_issues):
+
+        issue_id = issue["issue_id"]
+        expected_volume_id = issue["volume_id"]
+
+        results = fetch_issue_details(
+            api_key=api_key,
+            base_url=base_url,
+            issue_id=issue_id,
+            pool=pool,
+            pending_results=pending_results
+        )
+
+        received_volume_id = results["volume"]["id"]
+
+        if received_volume_id != expected_volume_id:
+            raise RuntimeError(
+                f"Volume ID mismatch for issue {issue_id}: "
+                f"expected {expected_volume_id}, "
+                f"received {received_volume_id}"
+            )
+
+        all_results.append(results)
+
+        if index < len(pending_issues) - 1:
+            time.sleep(request_delay)
+
+    return all_results
+
+    
 def execute_api_request(
     url: str,
     params: dict,
