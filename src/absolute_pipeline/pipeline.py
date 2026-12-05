@@ -19,7 +19,8 @@ from absolute_pipeline.control import (
     update_volume_control_state,
     get_pending_volumes,
     update_issue_control_state,
-    mark_volumes_synced
+    mark_volumes_synced,
+    get_pending_issues
 )
 
 from absolute_pipeline.ingestion import (
@@ -29,6 +30,8 @@ from absolute_pipeline.ingestion import (
 )
 
 from absolute_pipeline.api_usage import flush_pending_results
+
+from absolute_pipeline.utils import create_batches
 
 def process_issue_details_batch(
     client: bigquery.Client,
@@ -517,7 +520,134 @@ def run_issue_pipeline(
         "pending_api_results": len(pending_results)
     }
 
-        
+def run_issue_details_pipeline(
+    client: bigquery.Client,
+    api_key: str,
+    base_url: str,
+    pool: ReservationPool,
+    pending_results: list[dict],
+    issue_control_table_id: str,
+    issue_details_bronze_table_id: str,
+    issue_details_control_table_id: str,
+    issue_details_staging_control_table_id: str,
+    api_usage_staging_control_table_id: str,
+    run_id: str,
+    batch_size: int = 20
+) -> dict:
 
+        if pool.resource != "issue":
+            raise ValueError("Reservation pool resource mismatch")
+    
+        if pool.run_id != run_id:
+            raise ValueError("Reservation pool run ID mismatch")
+
+        if pending_results:
+            raise ValueError("Pending API results must be empty")
+
+        if batch_size <= 0:
+            raise ValueError("Batch size must be positive")
+
+        pending_issues = get_pending_issues(client=client, 
+                                            table_id=issue_control_table_id
+                                            )
+
+        if not pending_issues:
+            print("No pending issues. Skipping issue details extraction.")
+            return {
+                "batches_processed": 0,
+                "records_extracted"	:0,
+                "records_new":0,
+                "records_updated":0,
+                "records_unchanged":0,
+                "records_persisted":0,
+                "records_control_updated":0,
+                "records_synchronized":0,
+                "pending_api_results":0
+            }
+
+        batches = create_batches(pending_issues, batch_size)
+        batch_metrics = []
+
+        for batch_number, batch in enumerate(batches, 1):
+            print(f"Processing batch {batch_number}/{len(batches)}")
+            metrics= process_issue_details_batch(client=client, 
+                                        api_key=api_key, 
+                                        base_url=base_url, 
+                                        batch=batch,
+                                        pool=pool, 
+                                        pending_results=pending_results, 
+                                        issue_control_table_id=issue_control_table_id, 
+                                        issue_details_bronze_table_id=issue_details_bronze_table_id,
+                                        issue_details_control_table_id=issue_details_control_table_id, 
+                                        issue_details_staging_table_id=issue_details_staging_control_table_id, 
+                                        api_usage_staging_table_id=api_usage_staging_control_table_id, 
+                                        run_id=run_id
+                                        )
+            batch_metrics.append(metrics)
+
+        metric_keys = [
+            "records_extracted",
+            "records_new",
+            "records_updated",
+            "records_unchanged",
+            "records_persisted",
+            "records_control_updated",
+            "records_synchronized"
+        ]
+
+        total_metrics = {
+            key: sum(metrics[key] for metrics in batch_metrics)
+            for key in metric_keys
+        }
+
+        total_metrics["batches_processed"] = len(batch_metrics)
+        total_metrics["pending_api_results"] = len(pending_results)
+
+        # Validate extracted records
+        if total_metrics["records_extracted"] != len(pending_issues):
+            raise RuntimeError(
+                f"Expected {len(pending_issues)} extracted records, "
+                f"but got {total_metrics['records_extracted']}"
+            )
+
+        # Validate synchronized records
+        if total_metrics["records_synchronized"] != len(pending_issues):
+            raise RuntimeError(
+                f"Expected {len(pending_issues)} synchronized records, "
+                f"but got {total_metrics['records_synchronized']}"
+            )
+
+        # Validate Bronze persistence
+        expected_persisted_rows = (
+            total_metrics["records_new"]
+            + total_metrics["records_updated"]
+        )
+
+        if total_metrics["records_persisted"] != expected_persisted_rows:
+            raise RuntimeError(
+                f"Expected {expected_persisted_rows} persisted records, "
+                f"but got {total_metrics['records_persisted']}"
+            )
+
+        # Validate Control updates
+        if total_metrics["records_control_updated"] != len(pending_issues):
+            raise RuntimeError(
+                f"Expected {len(pending_issues)} Control updates, "
+                f"but got {total_metrics['records_control_updated']}"
+            )
+
+        # Validate processed batches
+        if total_metrics["batches_processed"] != len(batches):
+            raise RuntimeError(
+                f"Expected {len(batches)} processed batches, "
+                f"but got {total_metrics['batches_processed']}"
+            )
+
+        # Validate API results buffer
+        if pending_results:
+            raise RuntimeError("Pending API results buffer is not empty")
+
+
+        return total_metrics
 
         
