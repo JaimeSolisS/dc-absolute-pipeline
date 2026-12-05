@@ -1,0 +1,9 @@
+==================== 2026-12-05T21:05:18.316035Z | 01a24806-8be3-7f21-9bf4-c12831bd4bb6 ====================
+21:05:18.317639 [info ]: Installing dbt project and profile setup
+21:05:18.328362 [info ]: Info Created .vscode/extensions.json with dbt extension recommendation
+21:05:18.330888 [info ]: Success Project created successfully!
+21:05:18.331242 [info ]: Info Project name: jaffle_shop
+21:05:18.331270 [info ]: Info Project directory: jaffle_shop
+21:05:19.299210 [info ]: 
+==================== Execution Summary =====================
+Finished 'init' successfully [983ms]

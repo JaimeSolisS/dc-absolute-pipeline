@@ -1,0 +1,15 @@
+name: absolute_pipeline
+version: "1.0.0"
+
+profile: absolute_pipeline
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+analysis-paths: ["analyses"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+    - "target"
+    - "dbt_packages"
