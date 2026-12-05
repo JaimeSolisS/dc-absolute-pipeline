@@ -2,11 +2,13 @@ import pandas as pd
 from google.cloud import bigquery
 
 from datetime import datetime, timezone
+from collections import Counter
 
 from absolute_pipeline.rate_limiter import ReservationPool
 from absolute_pipeline.comicvine import (
     fetch_pending_issue_details, 
-    fetch_paginated_results
+    fetch_paginated_results,
+    fetch_issues
     )
 
 from absolute_pipeline.control import (
@@ -14,7 +16,10 @@ from absolute_pipeline.control import (
     detect_record_changes,
     update_issue_detail_control_state,
     mark_issues_synced,
-    update_volume_control_state
+    update_volume_control_state,
+    get_pending_volumes,
+    update_issue_control_state,
+    mark_volumes_synced
 )
 
 from absolute_pipeline.ingestion import (
@@ -326,6 +331,193 @@ def run_volume_pipeline(
         "records_control_updated": affected_rows,
         "pending_api_results": len(pending_results)
     }
+
+def run_issue_pipeline(
+    client: bigquery.Client,
+    api_key: str,
+    base_url: str,
+    pool: ReservationPool,
+    pending_results: list[dict],
+    volume_control_table_id: str,
+    issue_bronze_table_id: str,
+    issue_control_table_id: str,
+    issue_staging_control_table_id: str,
+    api_usage_staging_control_table_id: str,
+    run_id: str
+) -> dict:
+
+    if pool.resource != "issues":
+        raise ValueError("Reservation pool resource mismatch")
+
+    if pool.run_id != run_id:
+        raise ValueError("Reservation pool run ID mismatch")
+
+    extracted_at = datetime.now(timezone.utc)
+
+    processing_error = None
+
+    if pending_results:
+        raise ValueError("Pending API results must be empty")
+
+     # 1. Retrieve pending volumes
+    pending_volumes = get_pending_volumes(
+        client=client,
+        table_id=volume_control_table_id
+    )
+
+    if not pending_volumes:
+        print("No pending volumes. Skipping issue extraction.")
+
+        return {
+            "volumes_processed":0,
+            "records_extracted":0,
+            "records_new":0,
+            "records_updated":0,
+            "records_unchanged":0,
+            "records_persisted":0,
+            "records_control_updated":0,
+            "volumes_synchronized":0,
+            "pending_api_results":0,
+        }
+
+    pending_volume_ids = [volume["volume_id"] for volume in pending_volumes]
+
+    try: 
+        # 1. Retrieve current Control State
+        issue_control_state = get_control_state(
+            client=client,
+            table_id=issue_control_table_id,
+            key_field="issue_id"
+        )
+
+        # 2. Fetch Issues
+        all_issues = fetch_issues(api_key=api_key, 
+                                base_url=base_url,
+                                volume_ids=pending_volume_ids, 
+                                pool=pool, 
+                                pending_results=pending_results, 
+                                request_delay=2.0
+                    )
+
+        # 3. Validate Issue counts
+        issue_ids = [issue["id"] for issue in all_issues]
+        
+        if len(all_issues) != len(set(issue_ids)):
+            raise RuntimeError("Duplicate issue IDs detected")
+
+        extracted_volume_ids = {issue["volume"]["id"] for issue in all_issues}
+
+        if not extracted_volume_ids.issubset(set(pending_volume_ids)):
+            raise RuntimeError("Issues from unexpected volumes detected")
+
+        expected_counts = {volume["volume_id"]: volume["issue_count"] for volume in pending_volumes}
+
+        actual_counts = Counter( issue["volume"]["id"] for issue in all_issues)
+
+        for volume_id, expected_count in expected_counts.items():
+            if expected_count is None:
+                raise RuntimeError(f"Volume {volume_id} has an unknown issue count")
+
+            actual_count = actual_counts.get(volume_id,0)
+
+            if actual_count != expected_count:
+                raise RuntimeError(
+                    f"Volume {volume_id}: expected {expected_count} issues, but received {actual_count}"
+                )
+
+        # 4. Detect changes
+        changes = detect_record_changes(
+            records=all_issues,
+            control_state=issue_control_state,
+            key_field="id"
+        )
+
+        expected_persisted_rows = len(changes["new"]) + len(changes["updated"])
+
+         # 5. Persist Bronze records
+        persisted_rows = persist_record_changes(
+            client=client,
+            changes=changes,
+            table_id=issue_bronze_table_id,
+            run_id=run_id,
+            extracted_at=extracted_at,
+            prepare_records=prepare_issue_records
+        )
+
+        if persisted_rows != expected_persisted_rows:
+            raise RuntimeError(
+                f"Expected {expected_persisted_rows} persisted rows, "
+                f"but got {persisted_rows}"
+        )
+
+        # 6. Update Control State
+        affected_rows = update_issue_control_state(
+            client=client,
+            changes=changes,
+            control_state=issue_control_state,
+            control_table_id=issue_control_table_id,
+            staging_table_id=issue_staging_control_table_id,
+            run_id=run_id,
+            extracted_at=extracted_at
+        )
+
+        if affected_rows != len(all_issues):
+            raise RuntimeError(
+                f"Expected {len(all_issues)} control updates, "
+                f"but received {affected_rows}"
+            )
+
+        # 7. Mark volumes as synchronized
+        synced_rows = mark_volumes_synced(
+            client=client,
+            table_id=volume_control_table_id,
+            volumes=pending_volumes,
+            synced_at=datetime.now(timezone.utc)
+        )
+
+        if synced_rows != len(pending_volumes):
+            raise RuntimeError(
+                f"Expected {len(pending_volumes)} synchronized volumes, "
+                f"but received {synced_rows}"
+            )
+
+    except BaseException as error:
+        processing_error = error
+        raise
+
+    finally:
+        try:
+            flush_pending_results(
+                client=client,
+                pending_results=pending_results,
+                table_id=pool.table_id,
+                staging_table_id=api_usage_staging_control_table_id,
+                batch_size=pool.batch_size,
+                force=True
+            )
+
+        except Exception as flush_error:
+            if processing_error is None:
+                raise
+
+            processing_error.add_note(
+                f"Final buffer flush also failed: "
+                f"{type(flush_error).__name__}"
+            )
+     # 8. Return processing metrics
+    return {
+        "volumes_processed": len(pending_volumes),
+        "records_extracted": len(all_issues),
+        "records_new": len(changes["new"]),
+        "records_updated": len(changes["updated"]),
+        "records_unchanged": len(changes["unchanged"]),
+        "records_persisted": persisted_rows,
+        "records_control_updated": affected_rows,
+        "volumes_synchronized" : synced_rows,
+        "pending_api_results": len(pending_results)
+    }
+
+        
 
 
         
