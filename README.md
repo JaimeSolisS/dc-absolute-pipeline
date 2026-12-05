@@ -4,9 +4,9 @@ An end-to-end data engineering project designed to collect, process, store, and 
 
 The project focuses on incremental data ingestion, efficient API consumption, data quality, historical tracking, cloud infrastructure, and automated data pipelines.
 
-**Project status:** In development — Incremental volume, issue and issue detail ingestion implemented. Initial issue detail backfill completed; final integrity checks and pipeline integration remain.
+**Project status:** In development — Comic Vine incremental ingestion and end-to-end orchestration completed and notebook-validated. Phase 5 (dbt transformations) is next; production hardening remains deferred.
 
-**Last updated:** December 3, 2026.
+**Last updated:** December 4, 2026 (local time; latest complete execution on December 5 UTC).
 
 ## Overview
 
@@ -38,40 +38,34 @@ The project is also intended as a hands-on learning experience covering the comp
 
 ```mermaid
 flowchart TD
-    A[Comic Vine API] --> V[Volume Extraction]
-    V --> VC[Volume Change Detection]
-    CV[Control Volumes] --> VC
-    VC --> VB[Bronze Volumes - changed records]
-    VB --> VS[Volume Control Staging and MERGE]
-    VS --> CV
-    CV --> SEL[Tracked Volume Selection - notebook]
-    A --> I[Paginated Issue Extraction]
-    SEL --> I
-    I --> IC[Issue Change Detection]
-    CI[Control Issues] --> IC
-    IC --> IB[Bronze Issues - changed records]
-    IB --> IS[Issue Control Staging and MERGE]
-    IS --> CI
-    CV --> PV[Pending volume selection and hash-guarded confirmation]
-    CI --> PI[Pending issue selection and hash-guarded confirmation]
-    PI --> D[Issue Detail Extraction - batches of 20]
-    A --> D
-    D --> DC[Detail Change Detection]
-    CD[Control Issue Details] --> DC
-    DC --> DB[Bronze Issue Details - changed records]
-    DB --> DS[Detail Control Staging and MERGE]
-    DS --> CD
-    CD --> CONF[Hash-guarded issue synchronization confirmation]
-    CONF --> CI
-    AU[API usage and reservation helpers] --> RL[Per-resource rate limiter]
-    RL --> HTTP[Shared HTTP request wrapper]
-    RT[Run and step tracking helpers] --> CT[BigQuery Control]
-    AU --> CT
+    O[orchestration.py - run_comicvine_pipeline] --> V[run_volume_pipeline]
+    V --> I[run_issue_pipeline]
+    I --> D[run_issue_details_pipeline]
+    D --> BATCH[process_issue_details_batch]
+    O --> RT[Run and step tracking]
+    RT --> CT[BigQuery Control tracking tables]
+    V --> H[Shared HTTP wrapper and per-resource reservation pools]
+    I --> H
+    BATCH --> H
+    H --> API[Comic Vine API]
+    H --> AU[Control API usage]
+    V --> VB[Bronze volumes]
+    V --> VC[Control volumes]
+    VC -->|Pending tracked volumes| I
+    I --> IB[Bronze issues]
+    I --> IC[Control issues]
+    I -->|Hash-guarded confirmation| VC
+    IC -->|Pending issues| D
+    BATCH --> DB[Bronze issue details]
+    BATCH --> DC[Control issue details]
+    BATCH -->|Hash-guarded confirmation| IC
 ```
 
-Volume, issue and issue detail workflows are implemented in separate notebooks using reusable Python modules. Bronze writes are skipped for unchanged records; Control preparation preserves their last fetched timestamp. The diagram shows the logical flow and separately implemented safeguards, not an automated orchestrator. The original notebooks still require regression validation with the new helpers.
+The three ingestion coordinators execute sequentially under one run ID. Each resource has an independent rate-limit reservation pool and API result buffer. Bronze stores changed payloads; Control stores current state through staging and MERGE. Pending flags remain durable across executions, and downstream stages are checked independently even when upstream stages find no changes.
 
-The latest volume extraction returned 174 unchanged volumes, including 23 tracked volumes. Phase 3 ingested 162 unique issues from the tracked catalog. A read-only BigQuery consistency check passed, and replaying the same payloads classified all 162 as unchanged. Persistent API reservations, rate limiting, run tracking and downstream synchronization helpers are now implemented and component-tested. Live issue detail HTTP extraction and batch processing have been exercised successfully. Automated cascading execution, volume/issue regression and failure recovery remain pending.
+The first complete orchestrated run finished in 42.405 seconds, discovered 177 unchanged volumes, skipped both downstream stages, and made two successful HTTP requests with no Bronze writes. The catalog contains 23 tracked volumes, 163 unique issues and 163 unique issue details. Run tracking, step metrics, API consumption and final catalog counts were validated in BigQuery through notebook execution.
+
+This is an executable local Python orchestration layer, not a deployed scheduler. The historical notebooks remain development artifacts and are not a clean-install migration procedure.
 
 ### Target Architecture
 
@@ -458,7 +452,7 @@ Implemented directly in the volume and issue Control tables and their staging sc
 
 `get_pending_volumes()` selects tracked pending volumes; `get_pending_issues()` selects pending issues. Both return identifier/hash snapshots. Issue selection currently assumes issues belong to tracked volumes. Existing volume tracking flags are preserved; catalog membership changes require additional handling.
 
-`mark_volumes_synced()` and `mark_issues_synced()` use parameterized `ARRAY<STRUCT>` batch updates. Confirmation requires matching identifiers and current hashes, a pending flag, and (for volumes) active tracking. Duplicate input IDs are rejected and empty input returns zero. Confirm only after successful downstream Bronze persistence and Control updates. A row-count mismatch raises an error but does not roll back successful rows. The helpers are component-tested; coordinator integration and concurrency safeguards remain pending.
+`mark_volumes_synced()` and `mark_issues_synced()` use parameterized `ARRAY<STRUCT>` batch updates. Confirmation requires matching identifiers and current hashes, a pending flag, and (for volumes) active tracking. Duplicate input IDs are rejected and empty input returns zero. Confirm only after successful downstream Bronze persistence and Control updates. A row-count mismatch raises an error but does not roll back successful rows. The helpers are component-tested and integrated into the ingestion coordinators. Concurrency safeguards remain pending.
 
 #### API Usage Schema
 
@@ -486,7 +480,7 @@ Table: `control.pipeline_runs` (daily partition by `started_at`, clustered by `p
 | `duration_ms`                                       | INT64     | NULLABLE |
 | `error_type`, `error_message`                       | STRING    | NULLABLE |
 
-Run statuses: `running`, `completed`, `failed`, `cancelled`. Trigger types: `manual`, `scheduled`, `retry`. The generated run ID is intended to correlate ingestion, API usage and step records.
+Run statuses: `running`, `completed`, `failed`, `cancelled`. Trigger types: `manual`, `scheduled`, `retry`. The generated run ID correlates ingestion, API usage and step records in the integrated pipeline.
 
 Table: `control.pipeline_run_steps` (daily partition by `started_at`, clustered by `run_id`, `step_name`, `status`).
 
@@ -563,7 +557,7 @@ Fetch Issue Details -> Detect Changes -> Persist Bronze and Control
 Confirm Issue Synchronization -> Finish
 ```
 
-This is the intended coordinator flow. Empty upstream work must not prevent checking existing downstream pending work. Pending selection and confirmation helpers are implemented; issue detail batch ingestion is implemented; full coordinator integration and reconciliation remain planned.
+This coordinator flow is implemented. Empty upstream work does not prevent checking existing downstream pending work. Periodic reconciliation remains planned for Phase 9.
 
 ### Record Change Detection
 
@@ -593,7 +587,7 @@ Records are classified into three categories:
 | Updated   | Record exists but its hash has changed            |
 | Unchanged | Record exists and its hash is identical           |
 
-Volume change detection has been implemented and validated using mock records and a real extraction returning 174 unchanged records.
+Volume change detection was initially validated using mock records and 174 unchanged source records. Subsequent live integration exercised three new volumes, two updated volumes and 172 unchanged volumes; the corrected coordinator then processed 177 unchanged volumes successfully.
 
 ### Incremental Persistence
 
@@ -611,36 +605,39 @@ Records missing from a source response must not automatically be treated as dele
 
 ### Latest Volume Execution
 
-| Metric                   | Count |
-| ------------------------ | ----: |
-| Discovered volumes       |   174 |
-| Tracked volumes          |    23 |
-| Untracked volumes        |   151 |
-| New volumes              |     0 |
-| Updated volumes          |     0 |
-| Unchanged volumes        |   174 |
-| Required Bronze writes   |     0 |
-| Prepared Control records |   174 |
+| Metric             | Changed-catalog integration attempt | Successful unchanged replay |
+| ------------------ | ----------------------------------: | --------------------------: |
+| Discovered volumes |                                 177 |                         177 |
+| New volumes        |                                   3 |                           0 |
+| Updated volumes    |                                   2 |                           0 |
+| Unchanged volumes  |                                 172 |                         177 |
+| Bronze writes      |                                   5 |                           0 |
+| Control records    |            177 (recovered manually) |                         177 |
+| Tracked volumes    |                                  23 |                          23 |
+| Untracked volumes  |                                 154 |                         154 |
 
-`persist_record_changes()` skips the Bronze load when there are no changes. The new and updated paths and final Control MERGE results still require end-to-end validation.
+The changed-catalog attempt encountered an outdated MERGE helper after Bronze and staging persistence. The pending MERGE was recovered manually after validating the five changed payload hashes, IDs and timestamps against staging. No additional HTTP requests or Bronze writes were needed for recovery. The corrected coordinator then completed successfully, preserving pending synchronization for tracked volumes `160511` and `160860` across the unchanged replay.
 
 ### Latest Issue Execution
 
-| Metric                                             | Count |
-| -------------------------------------------------- | ----: |
-| Tracked volumes                                    |    23 |
-| Expected issues                                    |   162 |
-| Fetched unique issues                              |   162 |
-| Estimated issue-list requests                      |    23 |
-| Initial new issues                                 |   162 |
-| Latest Bronze issues                               |   162 |
-| Control issues                                     |   162 |
-| Matched issues                                     |   162 |
-| Missing records / volume ID / timestamp mismatches |     0 |
-| Duplicate Control IDs                              |     0 |
-| Unchanged issues on cached replay                  |   162 |
+The initial Phase 3 backfill ingested 162 unique issues across 23 tracked volumes. The subsequent incremental coordinator processed two pending volumes, each reporting 26 issues.
 
-Bronze and Control record preparation, JSON serialization, hash consistency, stored IDs and timestamps, and unchanged Control timestamp preparation passed validation. Cached replay is not a second live extraction. Updated issue persistence and a second persisted Control update remain unvalidated.
+| Metric                        | Count |
+| ----------------------------- | ----: |
+| Pending volumes processed     |     2 |
+| Extracted issues              |    52 |
+| New issues                    |     1 |
+| Updated issues                |     1 |
+| Unchanged issues              |    50 |
+| Bronze writes                 |     2 |
+| Control updates               |    52 |
+| Volumes synchronized          |     2 |
+| Pending API results           |     0 |
+| Current unique catalog issues |   163 |
+
+The coordinator validates unique issue IDs, requested parent volume membership and expected issue counts per volume before persistence. Unknown counts or count mismatches fail before Bronze writes. Volumes are confirmed only after successful issue persistence and Control updates. Empty pending selection returns zero metrics without API calls. A prior invocation passed the Bronze table instead of Control and failed before persistence; the corrected keyword-argument invocation succeeded.
+
+The source count check is conservative and does not prove a stable source snapshot; catalog changes between requests can cause a safe failure. Missing records are not treated as deletions.
 
 ### Issue Detail Batch Ingestion
 
@@ -656,26 +653,82 @@ The detail endpoint `/issue/4000-{issue_id}/` returns one full payload per reque
 | Remaining seven batches         |                        121 |
 | Total                           |                        162 |
 
-The final seven batches reported 121 extracted, 121 new, zero updated, zero unchanged, 121 persisted, 121 Control updates and 121 synchronized. These are user-reported execution metrics. Final warehouse-wide integrity checks have not yet been confirmed. Expected final counts are 162 unique issues in each detail table and zero pending issues. No additional API calls are needed for those checks.
+The final seven batches reported 121 extracted, 121 new, zero updated, zero unchanged, 121 persisted, 121 Control updates and 121 synchronized. The initial backfill was followed by BigQuery synchronization, completeness, latest Bronze/Control and uniqueness checks, and a payload-hash validation procedure. Subsequent incremental execution processed two pending issues in one batch: one new and one updated, two Bronze writes, two Control updates and two successful synchronizations. The early exit returned zero metrics. The current detail catalog contains 163 unique issues and 164 historical Bronze rows, as confirmed by the reported table counts.
 
 The coordinator assumes a single sequential runner. Do not rerun stale batches after success; refresh pending snapshots. A failure between Bronze and Control may produce duplicate historical records on retry. A failed final API flush can occur after synchronization has already been committed. Automatic recovery, periodic reconciliation and full idempotency are deferred to Phase 9.
 
 ### Reusable Python Functions
 
-| Module            | Functions                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `comicvine.py`    | `execute_api_request()`, `fetch_paginated_results()`, `fetch_issues()`, `fetch_issue_details()`, `fetch_pending_issue_details()`                                                                                                                                                                                                                                                                                                                              |
-| `utils.py`        | `calculate_record_hash()`, `create_batches()`                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `ingestion.py`    | `prepare_volume_records()`, `prepare_issue_records()`, `append_records()`, `persist_record_changes()`                                                                                                                                                                                                                                                                                                                                                         |
-| `control.py`      | `get_control_state()`, `detect_record_changes()`, `load_staging_records()`, `merge_control_records()`, `prepare_control_records()`, `prepare_volume_control_updates()`, `prepare_issue_control_updates()`, `update_volume_control_state()`, `update_issue_control_state()`, `get_pending_volumes()`, `get_pending_issues()`, `mark_volumes_synced()`, `mark_issues_synced()`, `prepare_issue_detail_control_updates()`, `update_issue_detail_control_state()` |
-| `api_usage.py`    | `persist_api_usage_records()`, `get_recent_api_usage()`, `prepare_reservation_records()`, `prepare_request_result()`, `update_request_results()`, `flush_pending_results()`                                                                                                                                                                                                                                                                                   |
-| `rate_limiter.py` | `calculate_available_budget()`, `calculate_wait_time()`, `wait_for_available_budget()`, `reserve_request_batch()`, `ReservationPool`                                                                                                                                                                                                                                                                                                                          |
-| `run_tracking.py` | `prepare_run_record()`, `start_pipeline_run()`, `finish_pipeline_run()`, `prepare_step_record()`, `start_pipeline_step()`, `finish_pipeline_step()`                                                                                                                                                                                                                                                                                                           |
-| `pipeline.py`     | `process_issue_details_batch()`                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Module             | Functions                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `comicvine.py`     | `execute_api_request()`, `fetch_paginated_results()`, `fetch_issues()`, `fetch_issue_details()`, `fetch_pending_issue_details()`                                                                                                                                                                                                                                                                                                                              |
+| `utils.py`         | `calculate_record_hash()`, `create_batches()`                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `ingestion.py`     | `prepare_volume_records()`, `prepare_issue_records()`, `append_records()`, `persist_record_changes()`                                                                                                                                                                                                                                                                                                                                                         |
+| `control.py`       | `get_control_state()`, `detect_record_changes()`, `load_staging_records()`, `merge_control_records()`, `prepare_control_records()`, `prepare_volume_control_updates()`, `prepare_issue_control_updates()`, `update_volume_control_state()`, `update_issue_control_state()`, `get_pending_volumes()`, `get_pending_issues()`, `mark_volumes_synced()`, `mark_issues_synced()`, `prepare_issue_detail_control_updates()`, `update_issue_detail_control_state()` |
+| `api_usage.py`     | `persist_api_usage_records()`, `get_recent_api_usage()`, `prepare_reservation_records()`, `prepare_request_result()`, `update_request_results()`, `flush_pending_results()`                                                                                                                                                                                                                                                                                   |
+| `rate_limiter.py`  | `calculate_available_budget()`, `calculate_wait_time()`, `wait_for_available_budget()`, `reserve_request_batch()`, `ReservationPool`                                                                                                                                                                                                                                                                                                                          |
+| `run_tracking.py`  | `prepare_run_record()`, `start_pipeline_run()`, `finish_pipeline_run()`, `prepare_step_record()`, `start_pipeline_step()`, `finish_pipeline_step()`                                                                                                                                                                                                                                                                                                           |
+| `pipeline.py`      | `process_issue_details_batch()`, `run_volume_pipeline()`, `run_issue_pipeline()`, `run_issue_details_pipeline()`                                                                                                                                                                                                                                                                                                                                              |
+| `orchestration.py` | `execute_pipeline_step()`, `run_comicvine_pipeline()`                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Generic retrieval accepts a key field; change detection accepts the source key (default `id`). Bronze persistence accepts a preparation callback and skips empty changes. Staging loads use explicit destination schemas. MERGE derives columns from matching schemas, excludes the key from updates, and validates affected rows in the resource-specific wrappers. Row-count errors after MERGE do not roll back committed changes. Shared staging assumes a single runner and unique keys.
 
 The paginated extraction supports configurable base URL, endpoint, filters, page size and delay, HTTP timeout, HTTP and API status validation, and unexpected empty-page detection. HTTP mock tests are deferred.
+
+### Pipeline Orchestration
+
+`orchestration.py` owns the execution lifecycle; `pipeline.py` owns individual ingestion coordinators. Dependencies flow from orchestration to pipeline, not in reverse.
+
+| Function                        | Responsibility                                                                                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_volume_pipeline()`         | Discover all matching volumes, determine provisional tracking membership for new records, detect changes, persist Bronze and update Control.                                    |
+| `run_issue_pipeline()`          | Select pending tracked volumes, fetch and validate complete issue lists, persist changes, update issue Control and confirm volume synchronization.                              |
+| `run_issue_details_pipeline()`  | Select pending issues, split into configurable batches, invoke the batch processor and aggregate metrics.                                                                       |
+| `process_issue_details_batch()` | Extract, validate, persist and confirm a batch of issue details, including final API result flushing.                                                                           |
+| `execute_pipeline_step()`       | Start step tracking, invoke a supplied callable, determine terminal status, persist metrics and propagate failures.                                                             |
+| `run_comicvine_pipeline()`      | Validate inputs, construct 13 table references from the project, start a run, create independent resource pools and buffers, execute three tracked stages and finalize the run. |
+
+`execute_pipeline_step()` receives a `Callable[[], dict]`; a lambda binds the coordinator arguments without executing it before the step is registered. Successful volume extraction is always `completed`. Issues are `skipped` only when no volumes are processed; details are `skipped` only when no batches are processed. Zero Bronze writes alone never imply a skipped step. A `KeyboardInterrupt` maps to `cancelled`; other exceptions map to `failed`. The helper attempts to preserve the original exception if failure tracking also raises an ordinary exception.
+
+The main coordinator stops on a failed step and attempts to finalize the run with the corresponding terminal status. It returns run metadata and separate metrics for `volumes`, `issues` and `issue_details`. Failed steps may have unknown metrics; these remain NULL. Unstarted downstream steps are not recorded as skipped after a failure. Terminal tracking writes can fail or have ambiguous outcomes, and abandoned runs still require manual investigation.
+
+### First Complete Pipeline Execution
+
+| Field          | Observed value                         |
+| -------------- | -------------------------------------- |
+| Run ID         | `f3c9e39a-63f5-45ae-b74f-72bdd27c1a79` |
+| Started (UTC)  | 2026-12-05 05:28:59.580349             |
+| Finished (UTC) | 2026-12-05 05:29:41.985544             |
+| Duration       | 42,405 ms                              |
+| Status         | completed                              |
+
+| Step          | Status    | Extracted | New | Updated | Unchanged | Bronze writes | API requests |
+| ------------- | --------- | --------: | --: | ------: | --------: | ------------: | -----------: |
+| Volumes       | completed |       177 |   0 |       0 |       177 |             0 |            2 |
+| Issues        | skipped   |         0 |   0 |       0 |         0 |             0 |            0 |
+| Issue details | skipped   |         0 |   0 |       0 |         0 |             0 |            0 |
+
+The volume coordinator updated 177 Control records. All API buffers were empty at completion. BigQuery run and step tracking validations matched the returned metrics.
+
+| API usage metric    | Observed value |
+| ------------------- | -------------: |
+| Reservations        |             10 |
+| Requests sent       |              2 |
+| Successful requests |              2 |
+| Failed requests     |              0 |
+| Unused reservations |              8 |
+| Total HTTP duration |       6,989 ms |
+| Other elapsed time  |      35,416 ms |
+
+Unused reservations are not HTTP calls and remain conservatively counted until expiry. Other elapsed time includes warehouse operations, tracking, pacing and local work; no per-operation attribution has been measured.
+
+| Current catalog | Total Control rows | Unique IDs |        Pending |
+| --------------- | -----------------: | ---------: | -------------: |
+| Volumes         |                177 |        177 |              0 |
+| Issues          |                163 |        163 |              0 |
+| Issue details   |                163 |        163 | Not applicable |
+
+These counts and the absence of pending flags were validated in BigQuery. This unchanged-catalog run demonstrates integrated early exits and tracking; changed-catalog paths were exercised separately through the individual coordinators.
 
 ### API Consumption Optimization
 
@@ -713,13 +766,24 @@ Under these assumptions, incremental extraction reduces API requests by approxim
 
 Actual request counts depend on pagination, retries, reconciliation, and source behavior.
 
+#### Observed unchanged-catalog execution
+
+| Resource      | Estimated full extraction | Measured incremental requests |
+| ------------- | ------------------------: | ----------------------------: |
+| Volumes       |                         2 |                             2 |
+| Issues        |                        23 |                             0 |
+| Issue details |                       163 |                             0 |
+| Total         |                       188 |                             2 |
+
+The observed run used **98.94% fewer requests** than the estimated full extraction baseline, assuming one issue-list page per tracked volume and no retries. This is not a measured full-refresh benchmark or a guaranteed saving for changed catalogs.
+
 ### Current API Budget and Rate Limiting Decision
 
-| Resource      | Initial extraction                             | Subsequent extraction                               |
-| ------------- | ---------------------------------------------- | --------------------------------------------------- |
-| Volumes       | Approximately 2 requests                       | Approximately 2 requests                            |
-| Issues        | Approximately 23 requests                      | Selected tracked volumes only                       |
-| Issue details | Approximately 162 requests for current catalog | New, changed, pending, or reconciliation candidates |
+| Resource      | Initial extraction                | Subsequent extraction                               |
+| ------------- | --------------------------------- | --------------------------------------------------- |
+| Volumes       | Approximately 2 requests          | Approximately 2 requests                            |
+| Issues        | Approximately 23 requests         | Selected tracked volumes only                       |
+| Issue details | 162 requests for initial backfill | New, changed, pending, or reconciliation candidates |
 
 Estimates assume 100 records per page, one issue-list page per tracked volume, and no retries.
 
@@ -738,13 +802,23 @@ Resources `volumes`, `issues`, and `issue` have independent budgets. The limiter
 
 The shared HTTP wrapper validates HTTP and Comic Vine API status, records request duration and outcome, and buffers results for batched staging/MERGE updates. Final flushing is required even on extraction failure. Component tests covered reservation expiry, independent budgets, partial batches and final flushing after a simulated error without live HTTP requests.
 
-The limiter assumes one sequential runner: budget checks and reservation writes are not atomic across concurrent workers. Retries, crash recovery, live HTTP regression, and production velocity behavior remain unvalidated. The estimated 162 initial detail requests fit an unused internal budget of 180, excluding retries and existing reservations.
+The limiter assumes one sequential runner: budget checks and reservation writes are not atomic across concurrent workers. Live HTTP extraction has been exercised for all three resources, including integrated API accounting on the unchanged run. Retries, crash recovery and production velocity behavior remain unvalidated. The estimated 162 initial detail requests fit an unused internal budget of 180, excluding retries and existing reservations.
 
 ### Failure Recovery
 
 The pipeline must support partial failure recovery.
 
-Implemented building blocks include persistent pending flags, hash-guarded confirmation, run/step tracking and API request accounting. Control updates follow Bronze persistence in the basic workflows. Remaining work includes idempotent retries, recovery from a Bronze append followed by Control failure, partial confirmation recovery, abandoned runs, reconciliation and coordinator integration. Shared staging and reservation logic assume a single runner; concurrent execution is not supported. A normal unchanged replay skips Bronze writes, but this does not establish full idempotency.
+Implemented building blocks include persistent pending flags, hash-guarded confirmation, run/step tracking and API request accounting. Control updates follow Bronze persistence in the basic workflows. Remaining work includes idempotent retries, automatic recovery from a Bronze append followed by Control failure, partial confirmation recovery, abandoned runs and reconciliation. Shared staging and reservation logic assume a single runner; concurrent execution is not supported. A normal unchanged replay skips Bronze writes, but this does not establish full idempotency.
+
+#### Observed partial-write incident and manual recovery
+
+During the first volume coordinator integration, five changed records were appended to Bronze and 177 Control records were staged. A legacy `merge_volume_control_records()` call rejected `key_field`, preventing the Control MERGE. The API result buffer was successfully flushed.
+
+Recovery was performed without rerunning extraction: validate staging ownership and uniqueness (177 rows for the same run), identify three new and two changed volumes, compare the five Bronze records with staging IDs, timestamps and recalculated payload hashes, then invoke the corrected generic `merge_control_records()` with `key_field="volume_id"`. The MERGE affected 177 rows, and the two changed tracked volumes remained pending. A fresh execution completed with 177 unchanged volumes and zero Bronze writes. This is a documented manual recovery of one specific failure, not a general recovery mechanism. Shared staging must not be overwritten before recovery.
+
+#### Controlled failure tracking validation
+
+A separate run named `comicvine_failure_test` invoked `execute_pipeline_step()` with a callable that intentionally raised `RuntimeError`. The helper registered the failed volume step and propagated the exception; the notebook explicitly finalized the parent test run as failed. BigQuery confirmed both failed statuses, both error types, and NULL extraction and persistence metrics. No Comic Vine calls or catalog writes were required. This validates the helper and manual parent finalization, not the actual main coordinator's exception branch, cancellation behavior or automatic rollback.
 
 Volume-level changes may not reflect every issue-level modification. Periodic reconciliation will address this limitation.
 
@@ -906,7 +980,8 @@ absolute-pipeline/
 │   ├── 08_downstream_synchronization.ipynb
 │   ├── 09_incremental_issue_details_pipeline.ipynb
 │   ├── 10_batch_issue_details_ingestion.ipynb
-│   └── 11_pipeline_integration.ipynb  # Planned
+│   ├── 11_pipeline_integration.ipynb
+│   └── 12_comicvine_pipeline.ipynb
 ├── src/
 │   └── absolute_pipeline/
 │       ├── __init__.py
@@ -917,7 +992,8 @@ absolute-pipeline/
 │       ├── api_usage.py
 │       ├── rate_limiter.py
 │       ├── run_tracking.py
-│       └── pipeline.py          # Batch coordinator implemented
+│       ├── pipeline.py          # Individual ingestion coordinators
+│       └── orchestration.py     # Complete Comic Vine pipeline
 ├── tests/                       # Planned
 ├── dbt/                         # Planned
 ├── infrastructure/              # Planned
@@ -998,6 +1074,10 @@ Recommended notebook execution order:
 5. `06_api_usage_and_rate_limiting.ipynb`
 6. `07_pipeline_run_tracking.ipynb`
 7. `08_downstream_synchronization.ipynb`
+8. `09_incremental_issue_details_pipeline.ipynb`
+9. `10_batch_issue_details_ingestion.ipynb`
+10. `11_pipeline_integration.ipynb`
+11. `12_comicvine_pipeline.ipynb`
 
 This is the historical development order, not a clean-install execution script. Older notebooks and initialization cells require review against the migrated schemas and new request-wrapper signatures before rerunning. Do not rerun one-time synchronization initialization against an active pipeline.
 
@@ -1006,6 +1086,30 @@ The notebooks currently contain exploratory and implementation code.
 Avoid rerunning append-only ingestion cells unnecessarily, as they may create additional historical records.
 
 The League of Comic Geeks exploration is independent and is not required for the primary ingestion workflow.
+
+### Run the Complete Comic Vine Pipeline
+
+After the existing Bronze and Control tables have been provisioned and migrated, open `12_comicvine_pipeline.ipynb` with the project environment selected:
+
+```python
+import os
+from dotenv import load_dotenv
+from google.cloud import bigquery
+from absolute_pipeline.orchestration import run_comicvine_pipeline
+
+load_dotenv()
+client = bigquery.Client()
+
+pipeline_metrics = run_comicvine_pipeline(
+    client=client,
+    api_key=os.getenv("API_KEY"),
+    base_url="https://comicvine.gamespot.com/api/",
+    trigger_type="manual",
+    batch_size=20,
+)
+```
+
+The coordinator creates the run ID, derives table references from `client.project`, and initializes resource-specific reservation pools. It returns per-stage metrics and run metadata. The `batch_size` argument controls issue detail processing, not the rate-limit reservation batch size. Only one runner should be active. Inspect the returned run ID in `control.pipeline_runs`, `control.pipeline_run_steps` and `control.api_usage`. Do not blindly retry after partial writes or tracking errors. Automated provisioning, scheduling and a production CLI remain future work.
 
 ## Testing
 
@@ -1020,7 +1124,7 @@ Completed validation scenarios:
 - Empty control state.
 - All incoming records unchanged.
 
-The real-data volume unchanged scenario and Control preparation were exercised. Phase 3 validated 162 initial issues, Bronze/Control consistency, unique Control IDs, cached unchanged replay and timestamp preparation. HTTP mocks were intentionally skipped for now. Updated issue persistence, second-run Control writes, post-refactor volume regression and automated tests remain pending.
+The real-data volume unchanged scenario and Control preparation were exercised. Phase 3 validated 162 initial issues, Bronze/Control consistency, unique Control IDs, cached unchanged replay and timestamp preparation. HTTP mocks were intentionally skipped for now. Live incremental issue updates and post-refactor volume execution were subsequently exercised in notebook 11. Automated tests remain pending.
 
 Phase 4 component validations completed (reported from notebook execution):
 
@@ -1030,7 +1134,19 @@ Phase 4 component validations completed (reported from notebook execution):
 - Issue synchronization: successful batch, empty input, duplicate IDs, stale hash, already synchronized issue and partial update.
 - In-memory new, updated and unchanged synchronization transitions, including preservation of pending flags, previous hashes and timestamps. A boolean/timestamp assignment bug in issue preparation was corrected and the validation rerun successfully.
 
-Synchronization DML tests used isolated BigQuery tables with synthetic records; transition tests used in-memory records. No additional Comic Vine calls were needed for these tests. Full integration, live HTTP regression and automated test suites remain pending.
+Synchronization DML tests used isolated BigQuery tables with synthetic records; transition tests used in-memory records. No additional Comic Vine calls were needed for these tests. The live integration and full unchanged-catalog execution have since been exercised. Automated test suites remain pending.
+
+Phase 4 integration validations (notebooks 10–12, based on reported execution results):
+
+- Initial detail backfill synchronization, completeness, latest Bronze/Control consistency and unique Control IDs; payload hash comparison procedure.
+- Changed volume Bronze persistence, manual staging recovery and corrected unchanged replay with persistent pending flags.
+- Live incremental issue extraction: one new, one updated and 50 unchanged records; empty-pending early exit.
+- Live incremental detail extraction: one new and one updated record; verified historical/current counts and zero-metric early exit.
+- Successful main orchestration run with shared run ID; persisted run and step metrics; two actual API calls and eight unused reservations.
+- Final catalog counts, Control uniqueness and no pending synchronization flags.
+- Controlled failing step and explicit parent failure finalization; unknown metrics remained NULL.
+
+The complete changed-catalog flow has been exercised through separate coordinators, not yet in one main orchestration run. Direct integrated failure/cancellation testing, automatic recovery, concurrency and automated regression tests are deferred.
 
 Future automated tests will cover:
 
@@ -1069,7 +1185,7 @@ Tests should avoid unnecessary external API requests by using mock responses and
 
 ### Phase 2 — Incremental Volume Ingestion
 
-**Status: Basic implementation completed; regression and recovery validation pending**
+**Status: Functionally completed — live regression and manual recovery exercised in Phase 4; automated hardening deferred**
 
 - [x] Design volume control schema.
 - [x] Create `control.volumes`.
@@ -1092,11 +1208,11 @@ Tests should avoid unnecessary external API requests by using mock responses and
 - [x] Implement reusable paginated API extraction.
 - [x] Validate real-data unchanged classification.
 - [x] Retain all discovered volumes in Bronze and Control.
-- [ ] Validate real new and updated persistence paths.
-- [ ] Implement and validate idempotent execution.
-- [ ] Validate failure recovery.
-- [ ] Add automated unit tests.
-- [ ] Validate complete incremental volume ingestion.
+- [x] Validate real new and updated Bronze persistence and manual Control recovery.
+- [x] Validate corrected incremental volume coordinator and unchanged replay.
+- [ ] Implement and validate idempotent execution (Phase 9).
+- [ ] Validate automatic failure recovery (Phase 9).
+- [ ] Add automated unit tests (Phase 9).
 
 ### Phase 3 — Incremental Issue Ingestion
 
@@ -1111,14 +1227,14 @@ Tests should avoid unnecessary external API requests by using mock responses and
 - [x] Validate Bronze and Control consistency in memory and BigQuery.
 - [x] Validate unchanged classification using cached payloads.
 - [x] Validate unchanged timestamp preparation.
-- [ ] Validate updated issue persistence and second-run Control writes.
+- [x] Validate updated issue persistence and subsequent Control writes through the incremental coordinator.
 - [ ] Add automated tests (deferred).
 
-Durable downstream synchronization helpers are implemented in Phase 4; automated cascading selection and periodic reconciliation remain pending.
+Durable downstream synchronization and automated cascading selection are implemented in Phase 4. Periodic reconciliation remains deferred to Phase 9.
 
 ### Phase 4 — Incremental Issue Details Ingestion
 
-**Status: In progress — initial detail backfill completed; final integrity checks and integration remain**
+**Status: Functionally completed — notebook integration and end-to-end unchanged-run validation completed**
 
 - [x] API Usage Tracking: persistent request reservations and batched results.
 - [x] API Rate Limiter: configurable per-resource budgets, reservation pool and shared HTTP wrapper.
@@ -1126,18 +1242,18 @@ Durable downstream synchronization helpers are implemented in Phase 4; automated
 - [x] Downstream Synchronization State: schema migration, pending selection, hash-guarded confirmation and component validation.
 - [x] Issue Details Ingestion — Pilot: full detail extraction, Bronze and Control persistence, synchronization confirmation.
 - [x] Full Issue Details Ingestion: batch utility, reusable batch coordinator and initial backfill of 162 issues.
-- [ ] Final BigQuery integrity checks for the full detail backfill.
+- [x] Final BigQuery backfill synchronization, completeness and latest-record integrity checks.
+- [x] Pipeline Integration: volume, issue and detail coordinators, early exits and final buffer flushing.
+- [x] Separate orchestration module with shared run ID and reusable callable-based step tracking.
+- [x] Live changed-record coordinator validation and manual recovery of the volume MERGE incident.
+- [x] End-to-end unchanged-catalog execution, tracking metrics, API accounting and catalog consistency validation.
+- [x] Controlled failure tracking test with intentional exception and manual parent run finalization.
 
-Idempotency, failure recovery and periodic reconciliation are deferred to Phase 9.
-
-- [ ] Pipeline Integration: coordinator functions, final buffer flushing, run tracking and cascading selection.
-- [ ] End-to-End Validation: live HTTP regression, remaining volume/issue persistence scenarios and complete pipeline validation.
-
-Completion refers to component implementation and notebook validation, not production readiness.
+Completion means functional local execution and reported notebook validation, not production readiness. Full changed-catalog orchestration, direct main-coordinator failure/cancellation tests, idempotency, automatic failure recovery and periodic reconciliation remain deferred to Phase 9.
 
 ### Phase 5 — Data Transformation with dbt
 
-**Status: Planned**
+**Status: Next development focus — not started**
 
 - [ ] Initialize dbt project.
 - [ ] Configure BigQuery connection.
@@ -1236,6 +1352,11 @@ Completion refers to component implementation and notebook validation, not produ
 - [ ] Implement periodic reconciliation for changes not propagated by parent records and catalog membership changes.
 - [ ] Evaluate concurrency protection, staging isolation and atomic rate-limit reservations.
 - [ ] Expand automated tests and operational monitoring.
+- [ ] Validate full changed-catalog execution through the main coordinator.
+- [ ] Exercise the actual main coordinator failure and cancellation paths, including tracking-write failures and ambiguous terminal updates.
+- [ ] Turn the observed partial-write incident into a reproducible recovery regression test.
+- [ ] Review historical notebook compatibility and clean-install bootstrap procedures.
+- [ ] Validate API timestamp semantics and improve credential-safe error reporting.
 
 ## Engineering Principles
 
@@ -1257,43 +1378,47 @@ Completion refers to component implementation and notebook validation, not produ
 
 ## Current Development Focus
 
-The initial issue detail backfill is complete based on successful notebook execution. Next: final BigQuery integrity checks, followed by Pipeline Integration in `11_pipeline_integration.ipynb` (planned).
+Phase 4 is functionally complete. The Comic Vine pipeline can now run locally through a single call to `run_comicvine_pipeline()` in `orchestration.py`. The latest validated catalog contains 177 volumes (23 tracked), 163 issues and 163 issue details, with no pending synchronizations.
 
-1. Verify no pending issues, table counts and unique IDs, parent synchronization hashes, and latest Bronze/Control consistency.
-2. Integrate volume, issue and detail coordinators into `pipeline.py`.
-3. Connect run and step tracking, shared API accounting and independent downstream pending selection.
-4. Validate the full pipeline end to end, including unchanged runs and remaining volume/issue regression scenarios.
+Next: **Phase 5 — Data Transformation with dbt**.
 
-Production hardening is deferred to Phase 9. Variant cover production remains deferred.
+1. Initialize the dbt project and configure BigQuery connectivity.
+2. Declare Bronze sources and inspect the existing JSON payloads.
+3. Implement Silver models for volumes, issues and issue details, selecting the latest historical record per source ID.
+4. Add type normalization, uniqueness, non-null and relationship tests.
+5. Design Gold models for catalog and release-calendar use cases, then validate lineage and document the models.
+
+The exact dbt materialization strategy and model design will be decided during implementation. Production hardening is deferred to Phase 9; variant cover production and public application distribution remain subject to their existing constraints.
 
 ## Project Status
 
-| Component                          | Status                                                              |
-| ---------------------------------- | ------------------------------------------------------------------- |
-| Comic Vine exploration             | Completed                                                           |
-| Initial volume ingestion           | Completed                                                           |
-| BigQuery Bronze setup              | Completed                                                           |
-| Volume control initialization      | Completed                                                           |
-| Volume change detection            | Completed                                                           |
-| Python package modularization      | Implemented                                                         |
-| Incremental volume persistence     | Implemented; validation pending                                     |
-| Volume Control synchronization     | Implemented; validation pending                                     |
-| Independent issue Control state    | Implemented                                                         |
-| Durable downstream synchronization | Implemented; component-tested                                       |
-| API usage tracking                 | Implemented; component-tested                                       |
-| API rate limiting                  | Live detail extraction validated; volume/issue regression pending   |
-| Pipeline run and step tracking     | Implemented; component-tested                                       |
-| Idempotency and failure recovery   | Pending                                                             |
-| Periodic reconciliation            | Pending                                                             |
-| Pipeline coordinator integration   | Pending                                                             |
-| Source usage clarification         | Current ingestion confirmed by owner; publication rights unverified |
-| Incremental issue ingestion        | Basic implementation validated                                      |
-| Issue detail ingestion             | Initial backfill completed; final integrity checks pending          |
-| dbt transformations                | Planned                                                             |
-| Infrastructure and orchestration   | Planned                                                             |
-| LoCG technical exploration         | Proof of concept completed                                          |
-| Variant cover production pipeline  | Deferred                                                            |
-| Serving layer                      | Planned                                                             |
-| Web application                    | Planned                                                             |
+| Component                                   | Status                                                              |
+| ------------------------------------------- | ------------------------------------------------------------------- |
+| Comic Vine exploration                      | Completed                                                           |
+| Initial volume ingestion                    | Completed                                                           |
+| BigQuery Bronze setup                       | Completed                                                           |
+| Volume control initialization               | Completed                                                           |
+| Volume change detection                     | Completed                                                           |
+| Python package modularization               | Implemented                                                         |
+| Incremental volume persistence              | Live new/updated/unchanged paths exercised                          |
+| Volume Control synchronization              | Manual recovery and corrected replay validated                      |
+| Independent issue Control state             | Implemented                                                         |
+| Durable downstream synchronization          | Integrated and validated                                            |
+| API usage tracking                          | Integrated; actual requests verified                                |
+| API rate limiting                           | Implemented; live extraction exercised                              |
+| Pipeline run and step tracking              | Integrated; successful run and controlled failure validated         |
+| Incremental issue ingestion                 | Live coordinator and early exit validated                           |
+| Issue detail ingestion                      | Initial backfill and live incremental coordinator validated         |
+| Pipeline coordinator integration            | Implemented in `pipeline.py` and `orchestration.py`                 |
+| End-to-end Comic Vine execution             | Successful unchanged-catalog run validated                          |
+| Idempotency and automatic failure recovery  | Deferred to Phase 9                                                 |
+| Periodic reconciliation                     | Deferred to Phase 9                                                 |
+| Source usage clarification                  | Current ingestion confirmed by owner; publication rights unverified |
+| dbt transformations                         | Next development focus                                              |
+| Infrastructure and orchestration deployment | Planned                                                             |
+| LoCG technical exploration                  | Proof of concept completed                                          |
+| Variant cover production pipeline           | Deferred                                                            |
+| Serving layer                               | Planned                                                             |
+| Web application                             | Planned                                                             |
 
 This project is being developed incrementally as a practical exploration of modern data engineering patterns, cloud services, and efficient data ingestion strategies.
