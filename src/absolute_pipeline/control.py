@@ -276,7 +276,7 @@ def update_volume_control_state(client: bigquery.Client, changes: dict[str, list
             f"loaded {staging_job.output_rows}"
         )
 
-    affected_rows = merge_volume_control_records(
+    affected_rows = merge_control_records(
         client=client,
         control_table_id=control_table_id,
         staging_table_id=staging_table_id,

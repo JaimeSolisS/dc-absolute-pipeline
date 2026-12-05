@@ -1,20 +1,26 @@
+import pandas as pd
 from google.cloud import bigquery
 
 from datetime import datetime, timezone
 
 from absolute_pipeline.rate_limiter import ReservationPool
-from absolute_pipeline.comicvine import fetch_pending_issue_details
+from absolute_pipeline.comicvine import (
+    fetch_pending_issue_details, 
+    fetch_paginated_results
+    )
 
 from absolute_pipeline.control import (
     get_control_state,
     detect_record_changes,
     update_issue_detail_control_state,
-    mark_issues_synced
+    mark_issues_synced,
+    update_volume_control_state
 )
 
 from absolute_pipeline.ingestion import (
     prepare_issue_records,
-    persist_record_changes
+    persist_record_changes,
+    prepare_volume_records
 )
 
 from absolute_pipeline.api_usage import flush_pending_results
@@ -175,3 +181,151 @@ def process_issue_details_batch(
         "records_synchronized": synced_rows,
         "pending_api_results": len(pending_results)
     }
+
+def run_volume_pipeline(
+    client: bigquery.Client,
+    api_key: str,
+    base_url: str,
+    pool: ReservationPool,
+    pending_results: list[dict],
+    volume_bronze_table_id: str,
+    volume_control_table_id: str,
+    volume_staging_control_table_id: str,
+    api_usage_staging_control_table_id: str,
+    run_id: str
+) -> dict:
+
+    if pool.resource != "volumes":
+        raise ValueError("Reservation pool resource mismatch")
+
+    if pool.run_id != run_id:
+        raise ValueError("Reservation pool run ID mismatch")
+
+    extracted_at = datetime.now(timezone.utc)
+
+    processing_error = None
+
+    filters = "name:Absolute"
+
+    try: 
+        # 1. Retrieve current Control State
+        volume_control_state = get_control_state(
+            client=client,
+            table_id=volume_control_table_id,
+            key_field="volume_id"
+        )
+
+        # 2. Fetch volumes
+        all_volumes = fetch_paginated_results(api_key=api_key,
+                                                base_url=base_url,
+                                                endpoint="volumes/",
+                                                pool=pool,
+                                                pending_results=pending_results,
+                                                limit=100,
+                                                filters=filters,
+                                                request_delay=2)
+
+        if not all_volumes:
+            raise RuntimeError("volumes are empty")
+
+        volume_ids = [volume["id"] for volume in all_volumes]
+        
+        if len(all_volumes) != len(set(volume_ids)):
+            raise RuntimeError("Duplicate volume IDs detected")
+
+        # 3. Determine tracked volume IDs
+        raw_df = pd.json_normalize(all_volumes, sep="_")
+
+        raw_df["start_year"] = pd.to_numeric(
+            raw_df["start_year"],
+            errors="coerce"
+        )
+
+        filtered_df = raw_df[
+            (raw_df["publisher_name"] == "DC Comics")
+            & (raw_df["start_year"] >= 2024)
+            & (~raw_df["name"].str.contains("Absolute Power", na=False))
+        ].copy()
+
+        tracked_volume_ids = set(filtered_df["id"].astype(int))
+
+        # 4. Detect changes
+        changes = detect_record_changes(
+            records=all_volumes,
+            control_state=volume_control_state,
+            key_field="id"
+        )
+
+        expected_persisted_rows = len(changes["new"]) + len(changes["updated"])
+
+        # 5. Persist Bronze records
+        persisted_rows = persist_record_changes(
+            client=client,
+            changes=changes,
+            table_id=volume_bronze_table_id,
+            run_id=run_id,
+            extracted_at=extracted_at,
+            prepare_records=prepare_volume_records
+        )
+
+        if persisted_rows != expected_persisted_rows:
+            raise RuntimeError(
+                f"Expected {expected_persisted_rows} persisted rows, "
+                f"but got {persisted_rows}"
+        )
+
+        # 6. Update Control State
+        affected_rows = update_volume_control_state(
+            client=client,
+            changes=changes,
+            control_state=volume_control_state,
+            tracked_volume_ids=tracked_volume_ids,
+            control_table_id=volume_control_table_id,
+            staging_table_id=volume_staging_control_table_id,
+            run_id=run_id,
+            extracted_at=extracted_at
+        )
+
+        if affected_rows != len(all_volumes):
+            raise RuntimeError(
+                f"Expected {len(all_volumes)} control updates, "
+                f"but received {affected_rows}"
+            )
+
+    except BaseException as error:
+            processing_error = error
+            raise
+    
+    finally:
+        try:
+            flush_pending_results(
+                client=client,
+                pending_results=pending_results,
+                table_id=pool.table_id,
+                staging_table_id=api_usage_staging_control_table_id,
+                batch_size=pool.batch_size,
+                force=True
+            )
+
+        except Exception as flush_error:
+            if processing_error is None:
+                raise
+
+            processing_error.add_note(
+                f"Final buffer flush also failed: "
+                f"{type(flush_error).__name__}"
+            )
+
+     # 8. Return processing metrics
+    return {
+        "records_extracted": len(all_volumes),
+        "records_new": len(changes["new"]),
+        "records_updated": len(changes["updated"]),
+        "records_unchanged": len(changes["unchanged"]),
+        "records_persisted": persisted_rows,
+        "records_control_updated": affected_rows,
+        "pending_api_results": len(pending_results)
+    }
+
+
+        
