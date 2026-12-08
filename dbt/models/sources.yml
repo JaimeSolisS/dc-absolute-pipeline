@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+    - name: bronze
+      database: dc-absolute
+      schema: bronze
+      description: Raw historical data extracted from the Comic Vine API.
+
+      tables:
+          - name: volumes
+            description: Append-only historical records of discovered comic book volumes.
+          - name: issues
+            description: Raw comic book issue records extracted from tracked volumes.
+          - name: issue_details
+            description: Full issue metadata, including credits, characters and first appearances.
