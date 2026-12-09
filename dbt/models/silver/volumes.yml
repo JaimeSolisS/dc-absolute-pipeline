@@ -1,0 +1,89 @@
+version: 2
+
+models:
+    - name: volumes
+      description: >
+          Cleaned and standardized Comic Vine volume metadata.
+          Contains one record per unique volume ID, representing
+          the latest ingested version of each discovered volume.
+
+      columns:
+          # Volume identification
+          - name: volume_id
+            description: Unique Comic Vine volume identifier.
+            data_tests:
+                - unique
+                - not_null
+
+          - name: name
+            description: Name of the comic book volume.
+
+          - name: aliases
+            description: Alternative names associated with the volume.
+
+          - name: start_year
+            description: Year in which the volume began publication.
+
+          - name: deck
+            description: Short summary of the volume.
+
+          - name: description
+            description: Detailed description of the volume.
+
+          # Publisher
+          - name: publisher_id
+            description: Unique Comic Vine publisher identifier.
+
+          - name: publisher_name
+            description: Name of the publisher associated with the volume.
+
+          # Issues
+          - name: issue_count
+            description: Total number of issues reported by Comic Vine.
+
+          - name: first_issue_id
+            description: Comic Vine identifier of the first issue.
+
+          - name: first_issue_number
+            description: Issue number of the first issue in the volume.
+
+          - name: last_issue_id
+            description: Comic Vine identifier of the last reported issue.
+
+          - name: last_issue_number
+            description: Issue number of the last reported issue.
+
+          # URLs and images
+          - name: api_detail_url
+            description: Comic Vine API endpoint for the volume.
+
+          - name: site_detail_url
+            description: URL of the volume page on Comic Vine.
+
+          - name: image_original_url
+            description: URL of the original-resolution volume image.
+
+          - name: image_medium_url
+            description: URL of the medium-resolution volume image.
+
+          # Metadata and lineage
+          - name: source_date_added
+            description: >
+                Date and time when the volume was added to Comic Vine,
+                without timezone information.
+
+          - name: source_date_last_updated
+            description: >
+                Last modification date and time reported by Comic Vine,
+                without timezone information.
+
+          - name: source_updated_at
+            description: >
+                Normalized source update timestamp.
+                Remains nullable until source timezone semantics are verified.
+
+          - name: extracted_at
+            description: UTC timestamp when the source record was extracted.
+
+          - name: run_id
+            description: Identifier of the pipeline run that persisted the source record.

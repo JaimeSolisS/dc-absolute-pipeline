@@ -13,3 +13,8 @@ snapshot-paths: ["snapshots"]
 clean-targets:
     - "target"
     - "dbt_packages"
+
+models:
+    absolute_pipeline:
+        silver:
+            +materialized: view

@@ -27,3 +27,5 @@ absolute-batman-23.html
 # GCP credentials
 credentials.json
 service-account.json
+.bruin.yml
+.vscode/*
