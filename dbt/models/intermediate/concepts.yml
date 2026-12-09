@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: concepts
+    description: >
+      Normalized catalog of Comic Vine concepts extracted from issue credits.
+      Contains one record per unique concept ID, using the latest available
+      observation across all ingested issue details.
+
+    columns:
+      - name: concept_id
+        description: Unique Comic Vine concept identifier.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: name
+        description: Concept name as reported by Comic Vine.
+        data_tests:
+          - not_null
+
+      - name: api_detail_url
+        description: Comic Vine API URL for the concept resource.
+
+      - name: site_detail_url
+        description: Comic Vine website URL for the concept.

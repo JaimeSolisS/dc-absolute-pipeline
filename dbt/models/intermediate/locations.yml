@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: locations
+    description: >
+      Normalized catalog of Comic Vine locations extracted from issue credits.
+      Contains one record per unique location ID, using the latest available
+      observation across all ingested issue details.
+
+    columns:
+      - name: location_id
+        description: Unique Comic Vine location identifier.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: name
+        description: Location name as reported by Comic Vine.
+        data_tests:
+          - not_null
+
+      - name: api_detail_url
+        description: Comic Vine API URL for the location resource.
+
+      - name: site_detail_url
+        description: Comic Vine website URL for the location.

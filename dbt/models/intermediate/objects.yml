@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: objects
+    description: >
+      Normalized catalog of Comic Vine objects extracted from issue credits.
+      Contains one record per unique object ID, using the latest available
+      observation across all ingested issue details.
+
+    columns:
+      - name: object_id
+        description: Unique Comic Vine object identifier.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: name
+        description: Object name as reported by Comic Vine.
+        data_tests:
+          - not_null
+
+      - name: api_detail_url
+        description: Comic Vine API URL for the object resource.
+
+      - name: site_detail_url
+        description: Comic Vine website URL for the object.

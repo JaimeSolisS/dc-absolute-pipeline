@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: teams
+    description: >
+      Normalized catalog of Comic Vine teams extracted from issue credits.
+      Contains one record per unique team ID, using the latest available
+      observation across all ingested issue details.
+
+    columns:
+      - name: team_id
+        description: Unique Comic Vine team identifier.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: name
+        description: Team name as reported by Comic Vine.
+        data_tests:
+          - not_null
+
+      - name: api_detail_url
+        description: Comic Vine API URL for the team resource.
+
+      - name: site_detail_url
+        description: Comic Vine website URL for the team.
