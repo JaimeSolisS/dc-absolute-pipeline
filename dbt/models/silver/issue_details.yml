@@ -4,7 +4,7 @@ models:
     - name: issue_details
       description: >
           Extended Comic Vine issue metadata containing credits,
-          special events, first appearances, and associated images.
+          character deaths, and associated images.
           Contains one record per unique issue ID, representing
           the latest ingested version of each issue's detailed metadata.
 
@@ -41,34 +41,9 @@ models:
           - name: team_credits
             description: Array of teams featured in the issue.
 
-          - name: story_arc_credits
-            description: Array of story arcs associated with the issue.
-
           # Special events
           - name: character_died_in
             description: Array of characters reported to have died in the issue.
-
-          - name: team_disbanded_in
-            description: Array of teams reported to have disbanded in the issue.
-
-          # First appearances
-          - name: first_appearance_characters
-            description: Raw JSON metadata for character first appearances.
-
-          - name: first_appearance_concepts
-            description: Raw JSON metadata for concept first appearances.
-
-          - name: first_appearance_locations
-            description: Raw JSON metadata for location first appearances.
-
-          - name: first_appearance_objects
-            description: Raw JSON metadata for object first appearances.
-
-          - name: first_appearance_storyarcs
-            description: Raw JSON metadata for story arc first appearances.
-
-          - name: first_appearance_teams
-            description: Raw JSON metadata for team first appearances.
 
           # Additional images
           - name: associated_images
