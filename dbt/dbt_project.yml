@@ -18,3 +18,11 @@ models:
     absolute_pipeline:
         silver:
             +materialized: view
+
+        intermediate:
+            +schema: intermediate
+            +materialized: view
+
+        gold:
+            +schema: gold
+            +materialized: table

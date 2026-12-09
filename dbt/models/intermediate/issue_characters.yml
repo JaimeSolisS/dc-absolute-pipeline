@@ -1,0 +1,34 @@
+version: 2
+
+models:
+    - name: issue_characters
+      description: >
+          Bridge model representing the many-to-many relationship
+          between Comic Vine issues and characters.
+          Contains one record per unique issue-character combination.
+
+      data_tests:
+          - unique_combination_of_columns:
+                arguments:
+                    combination_of_columns:
+                        - issue_id
+                        - character_id
+
+      columns:
+          - name: issue_id
+            description: Comic Vine issue identifier.
+            data_tests:
+                - not_null
+                - relationships:
+                      arguments:
+                          to: ref('issues')
+                          field: issue_id
+
+          - name: character_id
+            description: Comic Vine character identifier.
+            data_tests:
+                - not_null
+                - relationships:
+                      arguments:
+                          to: ref('characters')
+                          field: character_id
