@@ -1,0 +1,85 @@
+version: 2
+
+models:
+    - name: issues
+      description: >
+          Cleaned and standardized Comic Vine issue metadata.
+          Contains one record per unique issue ID, representing
+          the latest ingested version of each issue from tracked volumes.
+
+      columns:
+          # Issue identification
+          - name: issue_id
+            description: Unique Comic Vine issue identifier.
+            data_tests:
+                - unique
+                - not_null
+
+          - name: volume_id
+            description: Comic Vine identifier of the parent volume.
+            data_tests:
+                - not_null
+                - relationships:
+                      arguments:
+                          to: ref('volumes')
+                          field: volume_id
+
+          - name: issue_number
+            description: Issue number within the associated volume.
+
+          - name: name
+            description: Title of the comic book issue.
+
+          - name: aliases
+            description: Alternative names associated with the issue.
+
+          - name: deck
+            description: Short summary of the issue.
+
+          - name: description
+            description: Detailed description of the issue, preserving source HTML formatting.
+
+          - name: has_staff_review
+            description: Indicates whether the issue has a Comic Vine staff review.
+
+          # Release information
+          - name: cover_date
+            description: Official cover date assigned to the issue.
+
+          - name: store_date
+            description: Reported date when the issue became available in stores.
+
+          # URLs and images
+          - name: api_detail_url
+            description: Comic Vine API endpoint for the issue.
+
+          - name: site_detail_url
+            description: URL of the issue page on Comic Vine.
+
+          - name: image_original_url
+            description: URL of the original-resolution issue cover image.
+
+          - name: image_medium_url
+            description: URL of the medium-resolution issue cover image.
+
+          # Metadata and lineage
+          - name: source_date_added
+            description: >
+                Date and time when the issue was added to Comic Vine,
+                without timezone information.
+
+          - name: source_date_last_updated
+            description: >
+                Last modification date and time reported by Comic Vine,
+                without timezone information.
+
+          - name: source_updated_at
+            description: >
+                Normalized source update timestamp.
+                Remains nullable until source timezone semantics are verified.
+
+          - name: extracted_at
+            description: UTC timestamp when the source record was extracted.
+
+          - name: run_id
+            description: Identifier of the pipeline run that persisted the source record.
