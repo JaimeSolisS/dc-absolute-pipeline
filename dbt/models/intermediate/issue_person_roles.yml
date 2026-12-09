@@ -1,0 +1,46 @@
+version: 2
+
+models:
+    - name: issue_person_roles
+      description: >
+          Bridge model representing the many-to-many relationship
+          between Comic Vine issues and people, including their
+          individual credited roles.
+          Contains one record per unique issue-person-role combination.
+          Missing or empty roles are standardized to unknown.
+
+      data_tests:
+          - unique_combination_of_columns:
+                arguments:
+                    combination_of_columns:
+                        - issue_id
+                        - person_id
+                        - role
+
+      columns:
+          - name: issue_id
+            description: Comic Vine issue identifier.
+            data_tests:
+                - not_null
+                - relationships:
+                      arguments:
+                          to: ref('issues')
+                          field: issue_id
+
+          - name: person_id
+            description: Comic Vine person identifier.
+            data_tests:
+                - not_null
+                - relationships:
+                      arguments:
+                          to: ref('persons')
+                          field: person_id
+
+          - name: role
+            description: >
+                Individual credited role associated with a person
+                and an issue. Multiple source roles are separated,
+                trimmed, and converted to lowercase.
+                Missing or empty roles are represented as unknown.
+            data_tests:
+                - not_null
