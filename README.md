@@ -4,9 +4,9 @@ An end-to-end data engineering project designed to collect, process, store, and 
 
 The project focuses on incremental data ingestion, efficient API consumption, data quality, historical tracking, cloud infrastructure, and automated data pipelines.
 
-**Project status:** In development — Comic Vine incremental ingestion and end-to-end orchestration completed and notebook-validated. Phase 5 (dbt transformations) is next; production hardening remains deferred.
+**Project status:** In development — Comic Vine ingestion and local orchestration are functionally complete. Phase 5 (dbt transformations) is in progress: the three base Silver models are implemented, with the simplified issue detail schema prepared for final build validation. Intermediate normalization is next; production hardening remains deferred.
 
-**Last updated:** December 4, 2026 (local time; latest complete execution on December 5 UTC).
+**Last updated:** December 8, 2026 (local time; latest documented complete ingestion execution on December 5 UTC).
 
 ## Overview
 
@@ -59,11 +59,16 @@ flowchart TD
     BATCH --> DB[Bronze issue details]
     BATCH --> DC[Control issue details]
     BATCH -->|Hash-guarded confirmation| IC
+    VB --> SV[dbt silver.volumes]
+    IB --> SI[dbt silver.issues]
+    DB --> SD[dbt silver.issue_details]
 ```
 
 The three ingestion coordinators execute sequentially under one run ID. Each resource has an independent rate-limit reservation pool and API result buffer. Bronze stores changed payloads; Control stores current state through staging and MERGE. Pending flags remain durable across executions, and downstream stages are checked independently even when upstream stages find no changes.
 
 The first complete orchestrated run finished in 42.405 seconds, discovered 177 unchanged volumes, skipped both downstream stages, and made two successful HTTP requests with no Bronze writes. The catalog contains 23 tracked volumes, 163 unique issues and 163 unique issue details. Run tracking, step metrics, API consumption and final catalog counts were validated in BigQuery through notebook execution.
+
+The dbt transformation project runs locally and independently of ingestion. Its three base Silver views select the latest Bronze records, extract JSON attributes and preserve extraction lineage. Automated ingestion-to-dbt execution has not yet been integrated.
 
 This is an executable local Python orchestration layer, not a deployed scheduler. The historical notebooks remain development artifacts and are not a clean-install migration procedure.
 
@@ -108,7 +113,9 @@ flowchart TD
     VD --> B
 
     B[BigQuery Bronze] --> S[dbt Silver]
-    S --> G[dbt Gold]
+    S --> N[dbt Intermediate normalization]
+    N --> G[dbt Gold]
+    S --> G
 
     C[BigQuery Control] <--> VC
     C <--> IC
@@ -125,28 +132,28 @@ The target architecture is subject to refinement as the project evolves. The orc
 
 ## Technology Stack
 
-| Technology            | Purpose                               | Status           |
-| --------------------- | ------------------------------------- | ---------------- |
-| Python 3.13           | Data ingestion and processing         | Implemented      |
-| uv                    | Dependency and environment management | Implemented      |
-| Jupyter               | Data exploration and prototyping      | Implemented      |
-| requests              | HTTP client                           | Implemented      |
-| pandas                | Data exploration and validation       | Implemented      |
-| python-dotenv         | Environment configuration             | Implemented      |
-| Google BigQuery       | Data warehouse                        | Implemented      |
-| hashlib / SHA-256     | Record change detection               | Implemented      |
-| BeautifulSoup         | Variant cover HTML parsing            | Proof of concept |
-| Hatchling             | Python package management             | Implemented      |
-| pytest                | Automated testing                     | Planned          |
-| Ruff                  | Linting and formatting                | Planned          |
-| dbt                   | Data transformation                   | Planned          |
-| Google Cloud Storage  | Optional raw object storage           | Under evaluation |
-| Google Cloud Run Jobs | Pipeline execution                    | Proposed         |
-| Apache Airflow        | Pipeline orchestration                | Under evaluation |
-| Terraform             | Infrastructure as Code                | Planned          |
-| GitHub Actions        | CI/CD                                 | Planned          |
-| Amazon S3             | Cover image storage                   | Proposed         |
-| Amazon DynamoDB       | Application serving layer             | Proposed         |
+| Technology            | Purpose                                        | Status                                              |
+| --------------------- | ---------------------------------------------- | --------------------------------------------------- |
+| Python 3.13           | Data ingestion and processing                  | Implemented                                         |
+| uv                    | Dependency and environment management          | Implemented                                         |
+| Jupyter               | Data exploration and prototyping               | Implemented                                         |
+| requests              | HTTP client                                    | Implemented                                         |
+| pandas                | Data exploration and validation                | Implemented                                         |
+| python-dotenv         | Environment configuration                      | Implemented                                         |
+| Google BigQuery       | Data warehouse                                 | Implemented                                         |
+| hashlib / SHA-256     | Record change detection                        | Implemented                                         |
+| BeautifulSoup         | Variant cover HTML parsing                     | Proof of concept                                    |
+| Hatchling             | Python package management                      | Implemented                                         |
+| pytest                | Automated testing                              | Planned                                             |
+| Ruff                  | Linting and formatting                         | Planned                                             |
+| dbt 2.0.14            | BigQuery data transformation and quality tests | Implemented (Silver); Intermediate and Gold planned |
+| Google Cloud Storage  | Optional raw object storage                    | Under evaluation                                    |
+| Google Cloud Run Jobs | Pipeline execution                             | Proposed                                            |
+| Apache Airflow        | Pipeline orchestration                         | Under evaluation                                    |
+| Terraform             | Infrastructure as Code                         | Planned                                             |
+| GitHub Actions        | CI/CD                                          | Planned                                             |
+| Amazon S3             | Cover image storage                            | Proposed                                            |
+| Amazon DynamoDB       | Application serving layer                      | Proposed                                            |
 
 ## Data Sources
 
@@ -157,7 +164,7 @@ Comic Vine is the primary source of comic book metadata.
 - Website: https://comicvine.gamespot.com/
 - API: https://comicvine.gamespot.com/api/
 
-The pipeline will consume the following resources:
+The pipeline consumes the following resources:
 
 | Resource      | Description                                |
 | ------------- | ------------------------------------------ |
@@ -197,7 +204,7 @@ Example issue:
 
 https://leagueofcomicgeeks.com/comic/1669159/absolute-batman-23
 
-Variant covers are collected independently from Comic Vine and are not part of the Comic Vine ingestion pipeline.
+Variant covers will be collected independently from Comic Vine and are not part of the implemented Comic Vine ingestion pipeline. Comic Vine supplies issue-level metadata, the primary cover image reference and issue-level creative credits. A `cover` credit does not identify the specific cover or variant illustrated by that person. Associated images are not assumed to be variant covers.
 
 #### API Investigation
 
@@ -496,24 +503,119 @@ Steps additionally support `skipped`. Unknown metrics remain NULL rather than ze
 
 ### Silver Layer
 
-The Silver layer will contain cleaned, standardized, and deduplicated source data.
+Silver contains cleaned, standardized and deduplicated source data. The three Comic Vine base models are implemented as BigQuery views, with one row per source identifier. Bronze remains append-only and retains every original payload.
 
-Planned models:
+| Model                   | Grain                 | Columns | Latest catalog count | Status                                                                                     |
+| ----------------------- | --------------------- | ------: | -------------------: | ------------------------------------------------------------------------------------------ |
+| `silver.volumes`        | One row per volume ID |      22 |                  177 | Implemented and validated                                                                  |
+| `silver.issues`         | One row per issue ID  |      19 |                  163 | Implemented and validated                                                                  |
+| `silver.issue_details`  | One row per issue ID  |      14 |                  163 | Original 22-column view built; simplified schema prepared, final build result not recorded |
+| `silver.variant_covers` | To be defined         |       — |                    — | Planned                                                                                    |
 
-- `silver.volumes`
-- `silver.issues`
-- `silver.issue_details`
-- `silver.variant_covers`
+The catalog counts are snapshots, not fixed test expectations. All discovered volumes are retained in Silver; tracked-volume filtering for consumption will be introduced later using Control state.
 
-Transformations will include:
+Each model follows the same CTE pattern: `source_data`, `deduplicated`, `transformed`. The latest historical record is selected using `ROW_NUMBER()` partitioned by the resource ID and ordered by `extracted_at DESC, run_id DESC`. The run ID is a deterministic secondary ordering field, not a chronological timestamp. Exact ties with different payloads would require an additional tie-breaker.
 
-- JSON payload extraction.
-- Data type normalization.
-- Latest-record selection.
-- Deduplication.
-- Source identifier mapping.
-- Data quality validation.
-- Relationship validation.
+Scalar values are extracted with `JSON_VALUE()` and converted using `SAFE_CAST()` where appropriate. Arrays are extracted using `JSON_QUERY_ARRAY()`; normalization into separate rows is deferred to Intermediate. Source dates are represented as timezone-naive `DATETIME` values; the normalized `source_updated_at` remains nullable pending source timezone verification. Extraction timestamps and run IDs retain Bronze lineage.
+
+#### Silver Volume Schema
+
+| Column(s)                                                                                             | Type      |
+| ----------------------------------------------------------------------------------------------------- | --------- |
+| `volume_id`, `start_year`, `publisher_id`, `issue_count`, `first_issue_id`, `last_issue_id`           | INT64     |
+| `name`, `aliases`, `deck`, `description`, `publisher_name`, `first_issue_number`, `last_issue_number` | STRING    |
+| `api_detail_url`, `site_detail_url`, `image_original_url`, `image_medium_url`                         | STRING    |
+| `source_date_added`, `source_date_last_updated`                                                       | DATETIME  |
+| `source_updated_at`, `extracted_at`                                                                   | TIMESTAMP |
+| `run_id`                                                                                              | STRING    |
+
+Issue numbers remain strings rather than numeric values to preserve source numbering conventions.
+
+#### Silver Issue Schema
+
+| Column(s)                                                                     | Type      |
+| ----------------------------------------------------------------------------- | --------- |
+| `issue_id`, `volume_id`                                                       | INT64     |
+| `issue_number`, `name`, `aliases`, `deck`, `description`                      | STRING    |
+| `has_staff_review`                                                            | BOOL      |
+| `cover_date`, `store_date`                                                    | DATE      |
+| `api_detail_url`, `site_detail_url`, `image_original_url`, `image_medium_url` | STRING    |
+| `source_date_added`, `source_date_last_updated`                               | DATETIME  |
+| `source_updated_at`, `extracted_at`                                           | TIMESTAMP |
+| `run_id`                                                                      | STRING    |
+
+The issue model owns descriptive metadata and the main cover reference. Descriptions retain source HTML. The volume relationship uses `volume_id`.
+
+#### Silver Issue Detail Schema
+
+The detail model extends `silver.issues` without duplicating descriptive attributes or `volume_id`. The latter can be recovered through the issue relationship. Extraction metadata is retained independently because the issue-list and detail endpoints may be fetched in different runs.
+
+| Column                     | Type        |
+| -------------------------- | ----------- |
+| `issue_id`                 | INT64       |
+| `character_credits`        | ARRAY<JSON> |
+| `person_credits`           | ARRAY<JSON> |
+| `concept_credits`          | ARRAY<JSON> |
+| `location_credits`         | ARRAY<JSON> |
+| `object_credits`           | ARRAY<JSON> |
+| `team_credits`             | ARRAY<JSON> |
+| `character_died_in`        | ARRAY<JSON> |
+| `associated_images`        | ARRAY<JSON> |
+| `source_date_added`        | DATETIME    |
+| `source_date_last_updated` | DATETIME    |
+| `source_updated_at`        | TIMESTAMP   |
+| `extracted_at`             | TIMESTAMP   |
+| `run_id`                   | STRING      |
+
+The initial 22-column view was compiled and materialized successfully. Following inspection of the exported detail records, the model was simplified to 14 columns. Eight fields with no useful values in the inspected snapshot were removed from the Silver projection: `story_arc_credits`, `team_disbanded_in`, and the six `first_appearance_*` fields (`characters`, `concepts`, `locations`, `objects`, `storyarcs`, `teams`). Their original values remain in Bronze and can be reintroduced without another source extraction. Future populated values should prompt a schema review. Character deaths and associated images remain included despite sparse coverage.
+
+No arrays are unnested in Silver; each detail row retains its original issue-level grain. Person roles can contain multiple comma-separated credits. These will be separated in Intermediate rather than assigned to particular variant covers.
+
+#### Silver Relationships and Quality Tests
+
+```mermaid
+erDiagram
+    VOLUMES ||--o{ ISSUES : contains
+    ISSUES ||--o| ISSUE_DETAILS : extends
+    VOLUMES {
+        INT64 volume_id PK
+    }
+    ISSUES {
+        INT64 issue_id PK
+        INT64 volume_id FK
+    }
+    ISSUE_DETAILS {
+        INT64 issue_id PK,FK
+    }
+```
+
+| Model           | Configured tests                                                          | Count |
+| --------------- | ------------------------------------------------------------------------- | ----: |
+| `volumes`       | Unique and non-null volume ID                                             |     2 |
+| `issues`        | Unique and non-null issue ID; non-null volume ID; relationship to volumes |     4 |
+| `issue_details` | Unique and non-null issue ID; relationship to issues                      |     3 |
+| Total           |                                                                           |     9 |
+
+A detail-to-issue relationship test detects orphan details but does not require every issue to have a detail record. Completeness should be checked separately because ingestion may have pending downstream synchronization. Arrays may legitimately be empty and are not required to contain elements.
+
+### Intermediate Layer
+
+**Status: Next implementation stage.**
+
+Intermediate will separate issue-level nested credits into normalized entities and many-to-many relationships. The proposed physical layout is an `intermediate` BigQuery dataset with views; custom dbt schema naming and materialization configuration are not yet implemented.
+
+| Entity model | Relationship model   |
+| ------------ | -------------------- |
+| `characters` | `issue_characters`   |
+| `persons`    | `issue_person_roles` |
+| `concepts`   | `issue_concepts`     |
+| `locations`  | `issue_locations`    |
+| `objects`    | `issue_objects`      |
+| `teams`      | `issue_teams`        |
+
+Start with characters and issue-character relationships, then reuse the pattern for the remaining categories. Candidate additional models are `issue_character_deaths` and `issue_associated_images`. Story arc, team disbandment and first appearance models are deferred until useful data exists.
+
+Entity models will use source IDs as keys, not names. Bridge models will preserve issue/entity relationships; person roles will be split and trimmed to one row per issue, person and role. Unnest independent arrays separately to avoid Cartesian multiplication. Validate entity uniqueness, foreign keys, bridge composite uniqueness and source-to-target coverage. Conflicting entity attributes and canonical record selection must be addressed during implementation.
 
 ### Gold Layer
 
@@ -527,7 +629,7 @@ Potential models:
 - `gold.issue_variants`
 - `gold.collection_summary`
 
-Final models will be defined during the dbt development phase.
+Final models will be defined during the dbt development phase. Gold will consume Silver and Intermediate models, apply tracked-catalog rules where appropriate and expose application-ready metadata. Gold tables are proposed, not implemented. Variant-specific cover attribution depends on the independent LoCG pipeline and verified source mappings.
 
 ## Comic Vine Ingestion Pipeline
 
@@ -995,7 +1097,24 @@ absolute-pipeline/
 │       ├── pipeline.py          # Individual ingestion coordinators
 │       └── orchestration.py     # Complete Comic Vine pipeline
 ├── tests/                       # Planned
-├── dbt/                         # Planned
+├── dbt/
+│   ├── dbt_project.yml
+│   ├── models/
+│   │   ├── sources.yml
+│   │   ├── silver/
+│   │   │   ├── volumes.sql
+│   │   │   ├── volumes.yml
+│   │   │   ├── issues.sql
+│   │   │   ├── issues.yml
+│   │   │   ├── issue_details.sql
+│   │   │   └── issue_details.yml
+│   │   ├── intermediate/        # Normalization models planned
+│   │   └── gold/                # Consumption models planned
+│   ├── macros/
+│   ├── tests/
+│   ├── analyses/
+│   ├── seeds/
+│   └── snapshots/
 ├── infrastructure/              # Planned
 ├── orchestration/               # Planned
 ├── .github/
@@ -1111,6 +1230,46 @@ pipeline_metrics = run_comicvine_pipeline(
 
 The coordinator creates the run ID, derives table references from `client.project`, and initializes resource-specific reservation pools. It returns per-stage metrics and run metadata. The `batch_size` argument controls issue detail processing, not the rate-limit reservation batch size. Only one runner should be active. Inspect the returned run ID in `control.pipeline_runs`, `control.pipeline_run_steps` and `control.api_usage`. Do not blindly retry after partial writes or tracking errors. Automated provisioning, scheduling and a production CLI remain future work.
 
+### Configure and Run dbt
+
+The project uses dbt 2.0.14 through the existing uv environment. No separate development and production targets have been introduced. The local profile belongs in `~/.dbt/profiles.yml`, outside the repository:
+
+```yaml
+absolute_pipeline:
+    target: default
+    outputs:
+        default:
+            type: bigquery
+            method: oauth
+            database: dc-absolute
+            schema: silver
+            location: US
+            threads: 4
+```
+
+Use the appropriate project ID for your own environment and ensure BigQuery permissions and application default credentials are configured. The current project defines the Bronze sources `volumes`, `issues` and `issue_details` in `dbt/models/sources.yml`. Silver models use the default target dataset; only Silver view materialization is configured so far. Custom schema routing for Intermediate and Gold is planned. Do not commit credentials, local profiles or generated dbt artifacts (`target/`, `logs/`, `dbt_packages/`).
+
+From the repository root:
+
+```bash
+uv sync
+uv run dbt debug --project-dir dbt
+uv run dbt parse --project-dir dbt
+uv run dbt build --project-dir dbt --select path:dbt/models/silver
+```
+
+For a focused model iteration:
+
+```bash
+uv run dbt compile --project-dir dbt --select issue_details
+uv run dbt run --project-dir dbt --select issue_details
+uv run dbt test --project-dir dbt --select issue_details
+# Or materialize and test in one command:
+uv run dbt build --project-dir dbt --select issue_details
+```
+
+The existing Bronze tables must be available before running transformations. dbt operates against BigQuery and does not require new Comic Vine API requests. No automated scheduling or incremental dbt table materialization has been implemented; the current views read the latest available Bronze records at query time.
+
 ## Testing
 
 Volume change detection has been validated using mock records.
@@ -1147,6 +1306,14 @@ Phase 4 integration validations (notebooks 10–12, based on reported execution 
 - Controlled failing step and explicit parent failure finalization; unknown metrics remained NULL.
 
 The complete changed-catalog flow has been exercised through separate coordinators, not yet in one main orchestration run. Direct integrated failure/cancellation testing, automatic recovery, concurrency and automated regression tests are deferred.
+
+Phase 5 dbt validation:
+
+- BigQuery connectivity, project parsing and Bronze source discovery were exercised successfully.
+- Silver volume and issue models were compiled, materialized and checked for latest-record selection, counts and relationships. Volume tests passed; issue validation was reported successful.
+- The original 22-column issue detail model compiled in 1.5 seconds and ran successfully in 3.8 seconds (view creation: 2.35 seconds). The exported detail snapshot was inspected before reducing the projection to 14 columns.
+- Nine generic dbt tests are configured across the three models. The final build and test output for the simplified issue detail model has not yet been recorded; do not treat expected results as measured passes.
+- Further quality checks will cover nested credit shapes, composite relationship keys, entity deduplication, completeness and end-to-end lineage.
 
 Future automated tests will cover:
 
@@ -1253,21 +1420,28 @@ Completion means functional local execution and reported notebook validation, no
 
 ### Phase 5 — Data Transformation with dbt
 
-**Status: Next development focus — not started**
+**Status: In progress — base Silver models implemented; final simplified detail build validation and Intermediate normalization next**
 
-- [ ] Initialize dbt project.
-- [ ] Configure BigQuery connection.
-- [ ] Define Bronze sources.
-- [ ] Implement Silver volume models.
-- [ ] Implement Silver issue models.
-- [ ] Implement Silver issue detail models.
-- [ ] Implement deduplication.
-- [ ] Implement incremental transformations.
-- [ ] Implement data quality tests.
-- [ ] Design Gold catalog models.
-- [ ] Implement release calendar models.
-- [ ] Generate dbt documentation.
-- [ ] Validate data lineage.
+- [x] Initialize dbt project using uv (dbt 2.0.14).
+- [x] Configure and validate BigQuery connection using OAuth and one default target.
+- [x] Define Bronze sources.
+- [x] Implement Silver volume and issue models.
+- [x] Implement and materialize the original Silver issue detail model.
+- [x] Implement deduplication and type normalization in all three base models.
+- [x] Inspect detail arrays and remove eight unpopulated fields from the Silver projection while retaining Bronze payloads.
+- [x] Define the model documentation and nine generic data tests.
+- [ ] Confirm the final 14-column detail model build and test results.
+- [ ] Configure Intermediate and Gold dataset naming and materializations.
+- [ ] Implement normalized characters and issue-character relationships.
+- [ ] Implement normalized persons and issue-person-role relationships.
+- [ ] Implement remaining populated credit entities and bridge models.
+- [ ] Evaluate separate character-death and associated-image models.
+- [ ] Validate normalized entities, composite keys, referential integrity and source coverage.
+- [ ] Define Control sources and tracked-catalog filtering for consumption models.
+- [ ] Design Gold catalog and release calendar models.
+- [ ] Evaluate incremental materialization where warranted; retain views where suitable.
+- [ ] Generate dbt documentation and validate lineage.
+- [ ] Integrate dbt execution with the ingestion workflow.
 
 ### Phase 6 — Infrastructure and Orchestration
 
@@ -1378,17 +1552,20 @@ Completion means functional local execution and reported notebook validation, no
 
 ## Current Development Focus
 
-Phase 4 is functionally complete. The Comic Vine pipeline can now run locally through a single call to `run_comicvine_pipeline()` in `orchestration.py`. The latest validated catalog contains 177 volumes (23 tracked), 163 issues and 163 issue details, with no pending synchronizations.
+Phase 4 is functionally complete. The Comic Vine pipeline can run locally through `run_comicvine_pipeline()` in `orchestration.py`. The latest documented ingestion catalog contains 177 volumes (23 tracked), 163 issues and 163 issue details, with no pending synchronizations.
 
-Next: **Phase 5 — Data Transformation with dbt**.
+Phase 5 is underway. The dbt project and Bronze sources are configured, and the three base Silver views have been implemented. The issue detail projection has been simplified from 22 to 14 columns based on the inspected source data. Confirm the final build and tests for that revision before proceeding.
 
-1. Initialize the dbt project and configure BigQuery connectivity.
-2. Declare Bronze sources and inspect the existing JSON payloads.
-3. Implement Silver models for volumes, issues and issue details, selecting the latest historical record per source ID.
-4. Add type normalization, uniqueness, non-null and relationship tests.
-5. Design Gold models for catalog and release-calendar use cases, then validate lineage and document the models.
+Next: **Intermediate — Entity Normalization**.
 
-The exact dbt materialization strategy and model design will be decided during implementation. Production hardening is deferred to Phase 9; variant cover production and public application distribution remain subject to their existing constraints.
+1. Configure the Intermediate dataset and schema naming strategy without introducing a second environment.
+2. Expand character credits using `UNNEST()` and implement character entities and issue-character relationships.
+3. Normalize person credits and separate comma-delimited roles into individual relationships.
+4. Apply the same pattern to concepts, locations, objects and teams; evaluate special events and associated images.
+5. Validate entity uniqueness, bridge composite keys, referential integrity and coverage.
+6. Design Gold catalog models and tracked-volume filtering; validate lineage and document the transformations.
+
+Production hardening remains deferred to Phase 9. Variant-cover production and public distribution remain subject to their existing constraints. Intermediate and Gold materialization choices remain proposals until implemented.
 
 ## Project Status
 
@@ -1414,7 +1591,12 @@ The exact dbt materialization strategy and model design will be decided during i
 | Idempotency and automatic failure recovery  | Deferred to Phase 9                                                 |
 | Periodic reconciliation                     | Deferred to Phase 9                                                 |
 | Source usage clarification                  | Current ingestion confirmed by owner; publication rights unverified |
-| dbt transformations                         | Next development focus                                              |
+| dbt project and BigQuery connection         | Implemented and connectivity validated                              |
+| Silver volumes and issues                   | Implemented and validated                                           |
+| Silver issue details                        | Original view built; simplified 14-column revision prepared         |
+| dbt data quality tests                      | Nine defined; final simplified detail build results not recorded    |
+| Intermediate entity normalization           | Next development focus                                              |
+| Gold catalog transformations                | Planned                                                             |
 | Infrastructure and orchestration deployment | Planned                                                             |
 | LoCG technical exploration                  | Proof of concept completed                                          |
 | Variant cover production pipeline           | Deferred                                                            |
