@@ -42,14 +42,14 @@ models:
             description: Array of teams featured in the issue.
 
           # Special events
-          - name: character_died_in
-            description: Array of characters reported to have died in the issue.
+          #- name: character_died_in REMOVED
+          #  description: Array of characters reported to have died in the issue.
 
           # Additional images
-          - name: associated_images
-            description: >
-                Array of additional images associated with the issue.
-                These images are not necessarily variant covers.
+          #- name: associated_images REMOVED
+          #  description: >
+          #      Array of additional images associated with the issue.
+          #      These images are not necessarily variant covers.
 
           # Metadata and lineage
           - name: source_date_added

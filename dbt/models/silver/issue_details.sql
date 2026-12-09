@@ -26,9 +26,9 @@ transformed AS (
         JSON_QUERY_ARRAY(payload, '$.object_credits') AS object_credits,
         JSON_QUERY_ARRAY(payload, '$.team_credits') AS team_credits,
         -- Special events
-        JSON_QUERY_ARRAY(payload, '$.character_died_in') AS character_died_in,
+        -- REMOVED: JSON_QUERY_ARRAY(payload, '$.character_died_in') AS character_died_in,
         -- Additional images
-        JSON_QUERY_ARRAY(payload, '$.associated_images') AS associated_images,
+        -- REMOVED: JSON_QUERY_ARRAY(payload, '$.associated_images') AS associated_images,
         -- Metadata & lineage
         SAFE_CAST(JSON_VALUE(payload, '$.date_added') AS DATETIME) AS source_date_added,
         SAFE_CAST(JSON_VALUE(payload, '$.date_last_updated') AS DATETIME) AS source_date_last_updated,
