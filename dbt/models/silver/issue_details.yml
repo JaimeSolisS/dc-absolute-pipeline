@@ -1,0 +1,101 @@
+version: 2
+
+models:
+    - name: issue_details
+      description: >
+          Extended Comic Vine issue metadata containing credits,
+          special events, first appearances, and associated images.
+          Contains one record per unique issue ID, representing
+          the latest ingested version of each issue's detailed metadata.
+
+      columns:
+          # Identification
+          - name: issue_id
+            description: Unique Comic Vine issue identifier.
+            data_tests:
+                - unique
+                - not_null
+                - relationships:
+                      arguments:
+                          to: ref('issues')
+                          field: issue_id
+
+          # Credits
+          - name: character_credits
+            description: Array of characters credited in the issue.
+
+          - name: person_credits
+            description: >
+                Array of people credited in the issue, including their
+                reported creative and production roles.
+
+          - name: concept_credits
+            description: Array of concepts associated with the issue.
+
+          - name: location_credits
+            description: Array of locations featured in the issue.
+
+          - name: object_credits
+            description: Array of objects featured in the issue.
+
+          - name: team_credits
+            description: Array of teams featured in the issue.
+
+          - name: story_arc_credits
+            description: Array of story arcs associated with the issue.
+
+          # Special events
+          - name: character_died_in
+            description: Array of characters reported to have died in the issue.
+
+          - name: team_disbanded_in
+            description: Array of teams reported to have disbanded in the issue.
+
+          # First appearances
+          - name: first_appearance_characters
+            description: Raw JSON metadata for character first appearances.
+
+          - name: first_appearance_concepts
+            description: Raw JSON metadata for concept first appearances.
+
+          - name: first_appearance_locations
+            description: Raw JSON metadata for location first appearances.
+
+          - name: first_appearance_objects
+            description: Raw JSON metadata for object first appearances.
+
+          - name: first_appearance_storyarcs
+            description: Raw JSON metadata for story arc first appearances.
+
+          - name: first_appearance_teams
+            description: Raw JSON metadata for team first appearances.
+
+          # Additional images
+          - name: associated_images
+            description: >
+                Array of additional images associated with the issue.
+                These images are not necessarily variant covers.
+
+          # Metadata and lineage
+          - name: source_date_added
+            description: >
+                Date and time when the issue was added to Comic Vine,
+                without timezone information.
+
+          - name: source_date_last_updated
+            description: >
+                Last modification date and time reported by Comic Vine,
+                without timezone information.
+
+          - name: source_updated_at
+            description: >
+                Normalized source update timestamp.
+                Remains nullable until source timezone semantics are verified.
+
+          - name: extracted_at
+            description: UTC timestamp when the issue detail record was extracted.
+
+          - name: run_id
+            description: >
+                Identifier of the pipeline run that persisted
+                the issue detail record.
