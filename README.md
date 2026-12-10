@@ -4,9 +4,9 @@ An end-to-end data engineering project designed to collect, process, store, and 
 
 The project focuses on incremental data ingestion, efficient API consumption, data quality, historical tracking, cloud infrastructure, and automated data pipelines.
 
-**Project status:** In development — Comic Vine ingestion and local orchestration are functionally complete. Silver and Intermediate transformations are implemented; the final full dbt build remains to be confirmed. Phase 6 (independent variant cover ingestion and transformation) is the next development focus, before Gold integration.
+**Project status:** In development — Comic Vine ingestion and local orchestration are functionally complete. Silver and Intermediate transformations are implemented; the final full dbt build remains to be confirmed. Phase 6 is in progress: LoCG extraction, source mappings, issue scheduling and variant storage setup are complete for the pilot; incremental variant persistence is next, before Gold integration.
 
-**Last updated:** December 9, 2026 (local time; latest documented complete Comic Vine ingestion execution on December 5 UTC).
+**Last updated:** December 9, 2026 (Chihuahua local time; latest documented complete Comic Vine ingestion execution on December 5 UTC).
 
 ## Overview
 
@@ -74,6 +74,26 @@ The dbt transformation project runs locally and independently of ingestion. Its 
 
 This is an executable local Python orchestration layer, not a deployed scheduler. The historical notebooks remain development artifacts and are not a clean-install migration procedure.
 
+### Current LoCG Development Architecture
+
+```mermaid
+flowchart TD
+    SV[silver.volumes and tracked Control volumes] --> VM[Volume source mapping]
+    VM --> DISC[LoCG issue discovery]
+    SI[silver.issues] --> MATCH[Match by volume and issue number]
+    DISC --> MATCH --> IM[Issue source mapping]
+    IM --> SYNC[Issue synchronization state]
+    SYNC --> PEND[Pending issue selection]
+    PEND -.-> EX[Variant extraction]
+    EX -.-> HASH[Composite-key change detection - pending]
+    HASH -.-> B[bronze.variant_covers - table created]
+    HASH -.-> C[control.variant_covers - table created]
+    B -.-> SIL[Silver variants - planned]
+    C -.-> SYNC
+```
+
+The extraction functions and setup have been exercised independently with Absolute Batman. The dashed edges represent the planned integrated ingestion flow, not an executed pipeline. No variant Bronze persistence or complete LoCG orchestration has been validated yet.
+
 ### Target Architecture
 
 ```mermaid
@@ -94,11 +114,11 @@ flowchart TD
     end
 
     subgraph VariantCoverPipeline
-        SM[Source ID Mapping]
+        SM[Volume and issue URL mappings]
         VE[Variant Cover Extraction]
         VD[Variant Change Detection]
 
-        SM --> VE --> VD
+        SM --> IS[Independent issue scheduling] --> VE --> VD
     end
 
     CV --> RL[Shared per-resource rate limiter]
@@ -123,11 +143,9 @@ flowchart TD
     C <--> IC
     C <--> VD
 
-    G --> D[Amazon DynamoDB]
-    VD --> S3[Amazon S3]
-
+    G --> D[Serving database - under evaluation]
     D --> W[Web Application]
-    S3 --> W
+    G -.->|External cover URL references| W
 ```
 
 The target architecture is subject to refinement as the project evolves. The orchestration, deployment, and serving-layer technologies have not been finalized.
@@ -144,7 +162,7 @@ The target architecture is subject to refinement as the project evolves. The orc
 | python-dotenv         | Environment configuration                      | Implemented                                         |
 | Google BigQuery       | Data warehouse                                 | Implemented                                         |
 | hashlib / SHA-256     | Record change detection                        | Implemented                                         |
-| BeautifulSoup         | Variant cover HTML parsing                     | Proof of concept                                    |
+| BeautifulSoup         | Variant cover HTML parsing                     | Pilot validated                                     |
 | Hatchling             | Python package management                      | Implemented                                         |
 | pytest                | Automated testing                              | Planned                                             |
 | Ruff                  | Linting and formatting                         | Planned                                             |
@@ -154,7 +172,7 @@ The target architecture is subject to refinement as the project evolves. The orc
 | Apache Airflow        | Pipeline orchestration                         | Under evaluation                                    |
 | Terraform             | Infrastructure as Code                         | Planned                                             |
 | GitHub Actions        | CI/CD                                          | Planned                                             |
-| Amazon S3             | Cover image storage                            | Proposed                                            |
+| Amazon S3             | Optional future image storage                  | Deferred; outside current metadata scope            |
 | Amazon DynamoDB       | Application serving layer                      | Proposed                                            |
 
 ## Data Sources
@@ -227,18 +245,18 @@ Initial HTTP requests returned a Cloudflare HTTP 403 response. A subsequent requ
 
 The retrieved page contained the expected comic information and variant cover links.
 
-| Validation                  | Result                      |
-| --------------------------- | --------------------------- |
-| Comic                       | Absolute Batman #23         |
-| LoCG series ID              | 178012                      |
-| LoCG issue ID               | 1669159                     |
-| HTTP status                 | 200                         |
-| Page title                  | Absolute Batman #23 Reviews |
-| Variant links discovered    | 144                         |
-| HTML parsing                | Successful                  |
-| Browser automation required | Not for the tested request  |
-| Unique variant count        | Pending validation          |
-| Image completeness          | Pending validation          |
+| Validation                   | Result                                                    |
+| ---------------------------- | --------------------------------------------------------- |
+| Comic                        | Absolute Batman #23                                       |
+| LoCG series ID               | 178012                                                    |
+| LoCG issue ID                | 1669159                                                   |
+| HTTP status                  | 200                                                       |
+| Page title                   | Absolute Batman #23 Reviews                               |
+| Variant links discovered     | 144                                                       |
+| HTML parsing                 | Successful                                                |
+| Browser automation required  | Not for the tested request                                |
+| Unique variant count         | 144                                                       |
+| Image URL field completeness | Validated for pilot; actual image availability unverified |
 
 Each variant link contains useful metadata, including:
 
@@ -281,7 +299,7 @@ Successful HTML retrieval does not establish permission to scrape, download, sto
 
 Automated access permissions, terms of use, image usage rights, and long-term extraction stability must be verified before production implementation.
 
-The variant cover pipeline is the next development focus (Phase 6). Its Bronze and Silver metadata models and validated source mappings will precede Gold integration. Image downloads and storage are separate from metadata ingestion and remain subject to permission verification.
+Phase 6 is in progress. The pilot uses external medium and derived large image URLs only; image downloads and storage are outside the current scope. Successful parsing and URL completeness do not verify image resolution availability, display rights or automated access permission.
 
 ## Data Architecture
 
@@ -293,12 +311,12 @@ The Bronze layer stores raw source records with minimal transformations.
 
 Records are append-only, allowing historical versions of source data to be preserved.
 
-| Table                   | Description                       | Status      |
-| ----------------------- | --------------------------------- | ----------- |
-| `bronze.volumes`        | Raw Comic Vine volume records     | Implemented |
-| `bronze.issues`         | Raw Comic Vine issue records      | Implemented |
-| `bronze.issue_details`  | Detailed Comic Vine issue records | Implemented |
-| `bronze.variant_covers` | Raw LoCG variant cover records    | Planned     |
+| Table                   | Description                       | Status                           |
+| ----------------------- | --------------------------------- | -------------------------------- |
+| `bronze.volumes`        | Raw Comic Vine volume records     | Implemented                      |
+| `bronze.issues`         | Raw Comic Vine issue records      | Implemented                      |
+| `bronze.issue_details`  | Detailed Comic Vine issue records | Implemented                      |
+| `bronze.variant_covers` | Raw LoCG variant cover records    | Table created; ingestion pending |
 
 #### Volume Schema
 
@@ -343,25 +361,45 @@ Daily partitioning by `extracted_at`; clustering by `volume_id`, `issue_id`. Sou
 
 Table: `bronze.issue_details`. Uses the same schema, daily partitioning and clustering as `bronze.issues`. Full detail payloads are preserved as JSON, including available character, person, team, location, concept, object and story arc credits and first appearances. `source_updated_at` remains nullable until source timezone semantics are verified.
 
+#### Variant Cover Schema
+
+Table: `bronze.variant_covers`. Daily partitioning by `extracted_at`; clustering by `issue_id`, `variant_id`. Append-only history; logical identity is `(issue_id, variant_id)`. The payload contains the extracted variant record, not the entire HTML document.
+
+| Column         | Type      | Mode     |
+| -------------- | --------- | -------- |
+| `variant_id`   | INT64     | REQUIRED |
+| `issue_id`     | INT64     | REQUIRED |
+| `volume_id`    | INT64     | REQUIRED |
+| `payload`      | JSON      | REQUIRED |
+| `extracted_at` | TIMESTAMP | REQUIRED |
+| `run_id`       | STRING    | REQUIRED |
+
+No `source_updated_at` is included because a reliable LoCG modification timestamp has not been established.
+
 ### Control Layer
 
 The Control layer maintains synchronization state independently from historical Bronze records.
 
-| Table                           | Purpose                              | Status      |
-| ------------------------------- | ------------------------------------ | ----------- |
-| `control.volumes`               | Volume synchronization state         | Implemented |
-| `control.volumes_staging`       | Temporary volume state loading       | Implemented |
-| `control.issues`                | Issue synchronization state          | Implemented |
-| `control.issues_staging`        | Temporary issue state loading        | Implemented |
-| `control.issue_details`         | Issue detail synchronization state   | Implemented |
-| `control.issue_details_staging` | Temporary detail state loading       | Implemented |
-| `control.pipeline_runs`         | Pipeline execution tracking          | Implemented |
-| `control.pipeline_run_steps`    | Step execution and record metrics    | Implemented |
-| `control.api_usage`             | API reservations and request results | Implemented |
-| `control.api_usage_staging`     | Batched request result updates       | Implemented |
-| `control.volume_source_mapping` | Comic Vine to LoCG volume mapping    | Planned     |
-| `control.issue_source_mapping`  | Comic Vine to LoCG issue mapping     | Planned     |
-| `control.variant_covers`        | Variant cover synchronization state  | Planned     |
+| Table                                   | Purpose                                 | Status                                    |
+| --------------------------------------- | --------------------------------------- | ----------------------------------------- |
+| `control.volumes`                       | Volume synchronization state            | Implemented                               |
+| `control.volumes_staging`               | Temporary volume state loading          | Implemented                               |
+| `control.issues`                        | Issue synchronization state             | Implemented                               |
+| `control.issues_staging`                | Temporary issue state loading           | Implemented                               |
+| `control.issue_details`                 | Issue detail synchronization state      | Implemented                               |
+| `control.issue_details_staging`         | Temporary detail state loading          | Implemented                               |
+| `control.pipeline_runs`                 | Pipeline execution tracking             | Implemented                               |
+| `control.pipeline_run_steps`            | Step execution and record metrics       | Implemented                               |
+| `control.api_usage`                     | API reservations and request results    | Implemented                               |
+| `control.api_usage_staging`             | Batched request result updates          | Implemented                               |
+| `control.volume_source_mapping`         | Comic Vine to LoCG volume mapping       | Initialized: 23 volumes, one pilot active |
+| `control.volume_source_mapping_staging` | Volume mapping staging                  | Created                                   |
+| `control.issue_source_mapping`          | Comic Vine to LoCG issue mapping        | Initialized: 25 pilot issues              |
+| `control.issue_source_mapping_staging`  | Issue mapping staging                   | Created                                   |
+| `control.locg_issue_sync`               | Independent issue synchronization state | Initialized: 25 pending pilot issues      |
+| `control.locg_issue_sync_staging`       | Issue synchronization staging           | Created                                   |
+| `control.variant_covers`                | Variant hash state                      | Table created; persistence pending        |
+| `control.variant_covers_staging`        | Variant hash staging                    | Created                                   |
 
 #### Volume Control Schema
 
@@ -507,12 +545,12 @@ Steps additionally support `skipped`. Unknown metrics remain NULL rather than ze
 
 Silver contains cleaned, standardized and deduplicated source data. The three Comic Vine base models are implemented as BigQuery views, with one row per source identifier. Bronze remains append-only and retains every original payload.
 
-| Model                   | Grain                 | Columns | Latest catalog count | Status                                                                   |
-| ----------------------- | --------------------- | ------: | -------------------: | ------------------------------------------------------------------------ |
-| `silver.volumes`        | One row per volume ID |      22 |                  177 | Implemented and validated                                                |
-| `silver.issues`         | One row per issue ID  |      19 |                  163 | Implemented and validated                                                |
-| `silver.issue_details`  | One row per issue ID  |      12 |                  163 | Implemented; final full build after scope reduction pending confirmation |
-| `silver.variant_covers` | To be defined         |       — |                    — | Planned                                                                  |
+| Model                   | Grain                       | Columns | Latest catalog count | Status                                                                   |
+| ----------------------- | --------------------------- | ------: | -------------------: | ------------------------------------------------------------------------ |
+| `silver.volumes`        | One row per volume ID       |      22 |                  177 | Implemented and validated                                                |
+| `silver.issues`         | One row per issue ID        |      19 |                  163 | Implemented and validated                                                |
+| `silver.issue_details`  | One row per issue ID        |      12 |                  163 | Implemented; final full build after scope reduction pending confirmation |
+| `silver.variant_covers` | Planned: issue + variant ID |       — |                    — | Planned                                                                  |
 
 The catalog counts are snapshots, not fixed test expectations. All discovered volumes are retained in Silver; tracked-volume filtering for consumption will be introduced later using Control state.
 
@@ -939,144 +977,145 @@ Volume-level changes may not reflect every issue-level modification. Periodic re
 
 ## Variant Cover Pipeline
 
-**Status: Phase 6 — next development focus; initial proof of concept completed.**
+**Status: Phase 6 in progress — ingestion setup complete for the pilot; incremental persistence pending.**
 
-The variant cover pipeline will operate independently from Comic Vine ingestion.
+Comic Vine remains the canonical source of volume and issue identities. LoCG independently enriches existing Silver issues with variant metadata. Only metadata and external image references are in scope.
 
-Its purpose is to enrich the comic catalog with variant cover metadata and image references. The immediate scope is source exploration, validated cross-source mappings, Bronze and Control ingestion, incremental synchronization, and Silver transformations before Gold. Authorized image storage and downloads are a separate workstream; deployment remains planned.
+### Pilot extraction and matching
 
-### Proposed Workflow
+The original exploration is retained in `03_locg_exploration.ipynb`. The focused pilot in `13_locg_variant_cover_exploration.ipynb` uses Absolute Batman (Comic Vine volume `160294`, LoCG series `178012`) and Absolute Batman #23 (LoCG issue `1669159`).
 
-```text
-Get Tracked Comic Vine Volumes
-    |
-    v
-Resolve LoCG Series Mappings
-    |
-    v
-Discover LoCG Issues
-    |
-    v
-Match Comic Vine and LoCG Issue IDs
-    |
-    v
-Identify Issues Requiring Synchronization
-    |
-    v
-Retrieve Issue HTML
-    |
-    v
-Extract Variant Cover Metadata
-    |
-    v
-Detect New and Updated Variants
-    |
-    v
-Persist Variant Metadata in BigQuery
-    |
-    v
-Store New or Updated Images
-    |
-    v
-Update Synchronization State
-```
+| Validation                               | Reported result |
+| ---------------------------------------- | --------------: |
+| Unique LoCG regular issue URLs           |              28 |
+| Comic Vine issues matched                |              25 |
+| LoCG-only issues ignored                 |               3 |
+| Variant records extracted from issue #23 |             144 |
+| Unique variant IDs within pilot issue    |             144 |
+| Missing required extracted fields        |               0 |
 
-### Extraction Strategy
+The series page uses dynamic issue loading. The pilot requests the observed `/comic/get_comics` endpoint with `series_id`, `format[]=1`, `title=absolute` and an initial offset of zero, then parses the HTML in the JSON response's `list` field. The reported response count was 30, while 28 unique regular issue URLs were extracted; completeness and pagination are not yet validated. Variant links are excluded from issue discovery. Regular issue numbers are provisionally extracted from URL slugs and joined to Comic Vine using `(volume_id, issue_number)` with one-to-one validation. Special publications and nonstandard numbering require separate matching validation.
 
-The preferred extraction approach, subject to permission verification, is:
+### Reusable extraction and scheduling functions
 
-- `requests` for HTTP requests.
-- `BeautifulSoup` for HTML parsing.
-- `urllib.parse` for identifier and URL extraction.
-- SHA-256 for metadata change detection.
+| Module       | Function                    | Responsibility                            |
+| ------------ | --------------------------- | ----------------------------------------- |
+| `locg.py`    | `extract_series_id()`       | Resolve series ID from URL                |
+| `locg.py`    | `extract_issue_number()`    | Extract regular issue number              |
+| `locg.py`    | `fetch_series_issues()`     | Retrieve series issue listing             |
+| `locg.py`    | `extract_issue_urls()`      | Extract unique non-variant issue URLs     |
+| `locg.py`    | `prepare_issue_records()`   | Prepare issue URL mapping candidates      |
+| `locg.py`    | `fetch_issue_page()`        | Retrieve issue HTML                       |
+| `locg.py`    | `extract_variant_covers()`  | Parse variant cover records               |
+| `locg.py`    | `calculate_next_check_at()` | Determine next inspection date            |
+| `control.py` | `get_pending_locg_issues()` | Select eligible pending or overdue issues |
 
-Browser automation is not currently required for the tested issue page.
+The extraction output contains `volume_id`, `issue_id` (both canonical Comic Vine IDs), `variant_id` (LoCG), `variant_name`, `image_medium_url`, `image_large_url`, and `variant_url`. The medium URL comes from the lazy-loaded `data-src` attribute; the large URL is derived by replacing `/medium-` with `/large-`, preserving the query string. Large image availability is not verified. The earlier proof-of-concept example uses LoCG issue IDs and is historical, not the current payload contract.
 
-Potential extraction functions:
+### Persistent source mappings
 
-| Function                    | Responsibility                       |
-| --------------------------- | ------------------------------------ |
-| `fetch_html()`              | Retrieve HTML and handle HTTP errors |
-| `extract_series_issues()`   | Discover issues from series pages    |
-| `extract_variant_covers()`  | Parse variant cover metadata         |
-| `detect_variant_changes()`  | Classify new and modified variants   |
-| `prepare_variant_records()` | Prepare BigQuery records             |
-| `load_variant_records()`    | Persist variant metadata             |
+`control.volume_source_mapping` has one row per Comic Vine volume. Its staging table has the same schema.
 
-### Source Identifier Mapping
+| Column             | Type      | Mode     |
+| ------------------ | --------- | -------- |
+| `volume_id`        | INT64     | REQUIRED |
+| `publication_type` | STRING    | REQUIRED |
+| `locg_url`         | STRING    | NULLABLE |
+| `is_active`        | BOOL      | REQUIRED |
+| `notes`            | STRING    | NULLABLE |
+| `created_at`       | TIMESTAMP | REQUIRED |
+| `updated_at`       | TIMESTAMP | REQUIRED |
 
-Comic Vine and League of Comic Geeks use different identifiers.
+| Publication type      | Initial volumes |
+| --------------------- | --------------: |
+| `regular_series`      |               8 |
+| `collected_edition`   |               6 |
+| `special`             |               5 |
+| `alternative_edition` |               4 |
+| Total                 |              23 |
 
-Explicit mapping tables will connect records across both sources.
+Only Absolute Batman is currently mapped and active. The other 22 mappings remain unconfigured. URL assignment is explicit, independent of classification; publication names are joined for display rather than stored. Multiple volumes may reference the same LoCG series when justified. Insert-only initialization preserves manual configuration; explicit updates assign URLs and activate mappings.
 
-#### Volume Mapping
+`control.issue_source_mapping` has one row per resolved Comic Vine issue, with an identical staging schema.
 
-Proposed table: `control.volume_source_mapping`
+| Column           | Type      | Mode     |
+| ---------------- | --------- | -------- |
+| `issue_id`       | INT64     | REQUIRED |
+| `volume_id`      | INT64     | REQUIRED |
+| `locg_issue_url` | STRING    | REQUIRED |
+| `mapping_method` | STRING    | REQUIRED |
+| `created_at`     | TIMESTAMP | REQUIRED |
+| `updated_at`     | TIMESTAMP | REQUIRED |
 
-| Column                | Type      |
-| --------------------- | --------- |
-| `comicvine_volume_id` | INT64     |
-| `locg_series_id`      | INT64     |
-| `locg_series_url`     | STRING    |
-| `created_at`          | TIMESTAMP |
-| `updated_at`          | TIMESTAMP |
+`mapping_method` is `automatic` or `manual`. The 25 pilot matches were initialized through an insert-only MERGE. Existing mappings are preserved, including manual overrides. Unmatched or ambiguous issues are not inserted as resolved mappings. Durable discovery of newly added issues, retry of unresolved matches and special-edition handling remain to be implemented.
 
-Initial volume mappings may be maintained manually because the Absolute Universe catalog is relatively small.
+### Independent issue synchronization
 
-#### Issue Mapping
+`control.locg_issue_sync` and its staging table use the following schema, with one logical row per Comic Vine issue.
 
-Proposed table: `control.issue_source_mapping`
+| Column            | Type      | Mode     |
+| ----------------- | --------- | -------- |
+| `issue_id`        | INT64     | REQUIRED |
+| `volume_id`       | INT64     | REQUIRED |
+| `variant_count`   | INT64     | NULLABLE |
+| `last_checked_at` | TIMESTAMP | NULLABLE |
+| `last_synced_at`  | TIMESTAMP | NULLABLE |
+| `next_check_at`   | TIMESTAMP | REQUIRED |
+| `sync_pending`    | BOOL      | REQUIRED |
+| `run_id`          | STRING    | NULLABLE |
 
-| Column               | Type      |
-| -------------------- | --------- |
-| `comicvine_issue_id` | INT64     |
-| `locg_issue_id`      | INT64     |
-| `locg_series_id`     | INT64     |
-| `issue_number`       | STRING    |
-| `locg_issue_url`     | STRING    |
-| `created_at`         | TIMESTAMP |
-| `updated_at`         | TIMESTAMP |
+New mappings initialize with pending status, an immediately eligible check time and NULL counts, timestamps and run ID (except `next_check_at`). A NULL variant count means never synchronized; zero means a successful inspection found no variants. Distinguishing a legitimate empty page from a parsing failure remains necessary before advancing state.
 
-Issue matching may use the mapped series, issue number, title, and release date.
+The pending selector joins issue mapping, active volume mapping, tracked volume state and Silver issues; it selects `sync_pending = TRUE OR next_check_at <= CURRENT_TIMESTAMP()` and prioritizes pending work, then oldest due dates and issue IDs.
 
-Ambiguous matches will require validation.
+| Age based on `store_date` | Interval |
+| ------------------------- | -------: |
+| Upcoming or 0–30 days     |    1 day |
+| 31–90 days                |   7 days |
+| 91–365 days               |  30 days |
+| More than 365 days        |  90 days |
+| Unknown date              |   7 days |
 
-### Incremental Synchronization
+All nine fixed-date scheduling cases passed, as reported in notebook validation. This provisional policy calculates the next date from the successful check timestamp in UTC. The synchronization state update logic is not implemented yet. The intended workflow marks due issues pending before fetching, confirms state only after successful Bronze and Control persistence, and preserves the last successful state on failure.
 
-The variant cover pipeline will maintain its own synchronization state and execution schedule.
+### Variant Control schema and incremental persistence
 
-It must not depend exclusively on Comic Vine detecting changes because variant covers may be announced or modified independently.
+`control.variant_covers` and `control.variant_covers_staging` have the following schema.
 
-Potential optimization strategies:
+| Column            | Type      | Mode     |
+| ----------------- | --------- | -------- |
+| `variant_id`      | INT64     | REQUIRED |
+| `issue_id`        | INT64     | REQUIRED |
+| `volume_id`       | INT64     | REQUIRED |
+| `record_hash`     | STRING    | REQUIRED |
+| `last_checked_at` | TIMESTAMP | REQUIRED |
+| `last_fetched_at` | TIMESTAMP | REQUIRED |
+| `run_id`          | STRING    | REQUIRED |
 
-- Prioritize newly announced issues.
-- Recheck upcoming and recently released issues.
-- Reduce synchronization frequency for older issues.
-- Extract all available variants from a single issue page.
-- Avoid requesting individual variant pages unnecessarily.
-- Download only new or modified images.
-- Deduplicate metadata and image content.
-- Respect source access restrictions and rate limits.
-- Stop extraction when access is denied.
+The logical key is `(issue_id, variant_id)` because global uniqueness of LoCG variant IDs is not yet established. Mapping and Control tables are unpartitioned and not clustered; staging uses explicit schemas and WRITE_TRUNCATE under the single-runner assumption. SHA-256 hashing was exercised with the 144 pilot records. New and updated variants will append Bronze history; all observed variants will update Control after successful persistence. Missing records must not automatically imply deletion.
 
-### Image Storage
+The existing generic helpers accept single-field keys. The next step is to introduce `get_record_key()` in `utils.py`, then extend `get_control_state()`, `detect_record_changes()` and `merge_control_records()` to accept composite keys while preserving existing string-key callers. Reuse `append_records()` and `load_staging_records()`; inspect `persist_record_changes()` before reusing its callback contract. Variant-specific preparation and synchronization confirmation are still pending.
 
-Amazon S3 is the proposed image storage service.
-
-A potential object key structure is:
+### Intended execution flow
 
 ```text
-covers/
-    {locg_series_id}/
-        {locg_issue_id}/
-            {variant_id}.jpg
+Read active tracked volume mappings
+  -> Discover and persist newly resolved issue URLs when needed
+  -> Initialize missing issue synchronization state
+  -> Select pending / overdue issues
+  -> Mark pending and fetch issue page
+  -> Extract and validate variant metadata
+  -> Compare composite-key hashes
+  -> Append changed Bronze records
+  -> Upsert observed Control records
+  -> Confirm issue synchronization and schedule next check
 ```
 
-BigQuery will maintain source metadata and image references.
+The integrated flow, request pacing, pagination, retry handling, run tracking and Silver variant model are not implemented or validated end to end. The provisional minimum 30-second request spacing and sequential access must be enforced before automated execution; stop on access denial or rate limiting. Production automated access and image use permissions remain unverified.
 
-Amazon DynamoDB may provide application-ready metadata for efficient web application queries.
+### Image references and serving
 
-Image storage and redistribution remain subject to applicable permissions.
+Store external medium and derived large URLs only. No image download, S3 upload, image-content hashing or image storage infrastructure is required for Phase 6. Future authorized caching or image hosting may be evaluated separately. The serving database is not finalized; DynamoDB remains a candidate, not a committed architecture.
 
 ## Project Structure
 
@@ -1096,11 +1135,16 @@ absolute-pipeline/
 │   ├── 09_incremental_issue_details_pipeline.ipynb
 │   ├── 10_batch_issue_details_ingestion.ipynb
 │   ├── 11_pipeline_integration.ipynb
-│   └── 12_comicvine_pipeline.ipynb
+│   ├── 12_comicvine_pipeline.ipynb
+│   ├── 13_locg_variant_cover_exploration.ipynb
+│   ├── 14_locg_ingestion_setup.ipynb
+│   ├── 15_locg_incremental_ingestion.ipynb  # Planned
+│   └── 16_locg_pipeline.ipynb               # Planned
 ├── src/
 │   └── absolute_pipeline/
 │       ├── __init__.py
 │       ├── comicvine.py
+│       ├── locg.py
 │       ├── control.py
 │       ├── utils.py
 │       ├── ingestion.py
@@ -1167,7 +1211,7 @@ absolute-pipeline/
 └── README.md
 ```
 
-The LoCG exploration notebook is intended to preserve the variant cover proof of concept.
+Notebook 03 preserves the original proof of concept; notebook 13 contains the focused pilot and notebook 14 contains mapping, scheduling, storage setup and hash validation through cell 92. Notebooks 15 and 16 are planned, not implemented.
 
 Additional modules and directories will be introduced incrementally as implementation progresses.
 
@@ -1244,7 +1288,7 @@ The notebooks currently contain exploratory and implementation code.
 
 Avoid rerunning append-only ingestion cells unnecessarily, as they may create additional historical records.
 
-The League of Comic Geeks exploration is independent and is not required for the primary ingestion workflow.
+The League of Comic Geeks exploration is independent and is not required for the primary ingestion workflow. For LoCG development, use notebook 13 followed by notebook 14; notebooks 15 and 16 are planned. Historical setup cells are not production migrations.
 
 ### Run the Complete Comic Vine Pipeline
 
@@ -1356,6 +1400,16 @@ Phase 5 dbt validation:
 - The concepts, locations, objects and teams entity/bridge models and YAML tests were prepared and the project proceeded to final scope cleanup. Individual build logs for this group were not supplied.
 - The project defines 58 data tests: nine Silver and 49 Intermediate, across 15 models. A full `dbt build` is expected to process 73 model/test nodes. This is an expected total, not a measured final pass count.
 - Manual validation includes source-to-target coverage, composite uniqueness, entity counts, foreign keys, and normalized roles. Further automated coverage and end-to-end lineage validation remain planned.
+
+Phase 6 pilot validations (reported notebook results):
+
+- 28 unique regular LoCG issue URLs, 25 canonical matches and three ignored LoCG-only issues.
+- 144 unique variant IDs within Absolute Batman #23 and populated extracted metadata fields.
+- Volume and issue mapping initialization, insert-only replay and synchronization-state setup.
+- 25 pending pilot issues and nine successful scheduling boundary cases.
+- Bronze, Control and staging table setup; pilot hash generation.
+
+Composite-key regression tests, actual variant persistence, successful and failed synchronization confirmation, pagination completeness and automated pacing are pending. These are notebook-level reported results, not a new independent warehouse inspection.
 
 Future automated tests will cover:
 
@@ -1477,44 +1531,29 @@ Completion means functional local execution and reported notebook validation, no
 
 ### Phase 6 — Independent Variant Cover Pipeline
 
-**Status: Next development focus — initial exploration completed**
+**Status: In progress — pilot ingestion setup complete; incremental ingestion next.**
 
-- [x] Identify League of Comic Geeks as the secondary data source.
-- [x] Identify series and issue URL structures.
-- [x] Investigate Himon as a potential API client.
-- [x] Inspect robots.txt.
-- [x] Investigate initial HTTP 403 responses.
-- [x] Successfully retrieve issue HTML using requests.
-- [x] Parse issue HTML using BeautifulSoup.
-- [x] Identify variant cover links.
-- [x] Identify issue and variant identifiers.
-- [x] Identify variant titles.
-- [x] Identify cover image URLs.
-- [x] Discover 144 variant links for Absolute Batman #23.
-- [ ] Preserve the exploration notebook and local test fixtures.
-- [ ] Confirm automated access permissions.
-- [ ] Confirm image usage and storage permissions.
-- [ ] Validate unique variant identifiers.
-- [ ] Validate image URL completeness.
-- [ ] Explore series page extraction.
-- [ ] Evaluate image resolution availability.
-- [ ] Implement reusable HTTP client.
-- [ ] Implement request rate limiting.
-- [ ] Implement series and issue mapping tables.
-- [ ] Implement issue discovery and matching.
-- [ ] Implement reusable variant cover parser.
-- [ ] Design Bronze variant cover schema.
-- [ ] Design variant cover control schema.
-- [ ] Implement incremental variant synchronization.
-- [ ] Implement metadata deduplication.
-- [ ] Implement authorized image downloads.
-- [ ] Configure image storage.
-- [ ] Implement image change detection.
-- [ ] Define Bronze variant sources in dbt.
-- [ ] Implement and validate Silver variant cover models and cross-source mappings.
-- [ ] Complete Bronze/Silver metadata integration before Gold.
-- [ ] Add automated tests.
-- [ ] Deploy and schedule the independent pipeline (Phase 8).
+- [x] Identify LoCG and investigate Himon, URL structures, robots.txt and HTTP access.
+- [x] Preserve original exploration and perform focused series/issue pilot.
+- [x] Implement reusable series and issue extraction and variant parsing functions.
+- [x] Validate 25 Comic Vine issue matches and 144 unique pilot variants.
+- [x] Initialize 23 classified volume mappings and activate Absolute Batman.
+- [x] Persist 25 issue mappings using insert-only MERGE.
+- [x] Create and initialize independent issue synchronization state.
+- [x] Implement pending issue selection and validate scheduling policy.
+- [x] Create variant Bronze, Control and staging tables.
+- [x] Generate pilot variant hashes and inspect reusable helper signatures.
+- [ ] Extend generic helpers for composite keys with backward compatibility.
+- [ ] Prepare variant Bronze and Control records and validate incremental persistence.
+- [ ] Implement issue synchronization confirmation and failure handling.
+- [ ] Implement incremental issue discovery, pagination and special-publication matching.
+- [ ] Configure remaining 22 volume mappings as validated.
+- [ ] Enforce sequential request pacing and verify automated access permissions.
+- [ ] Implement LoCG orchestration and run tracking.
+- [ ] Define dbt Bronze variant source, Silver variant model and quality tests.
+- [ ] Validate cross-source relationships and complete metadata integration before Gold.
+- [ ] Verify image usage rights before public serving; image downloads/storage are outside current scope.
+- [ ] Add automated regression tests and deploy in Phase 8.
 
 ### Phase 7 — Gold Layer and Data Integration
 
@@ -1599,56 +1638,63 @@ Completion means functional local execution and reported notebook validation, no
 
 ## Current Development Focus
 
-Comic Vine ingestion is functionally complete. The latest documented ingestion catalog contains 177 volumes (23 tracked), 163 issues and 163 issue details, with no pending synchronization at that snapshot.
+Comic Vine ingestion remains functionally complete. The latest documented snapshot contains 177 volumes (23 tracked), 163 issues and 163 issue details. Phase 5 defines 15 dbt models and 58 data tests; the final full build remains unconfirmed.
 
-Phase 5 implements three Silver views and twelve Intermediate views, with 58 defined data tests. The final issue detail projection contains 12 columns. Confirm the full `uv run dbt build --project-dir dbt` after the latest cleanup; the expected 73 successful nodes have not yet been independently reported.
+**Resume at Step 6.8.17 — Extend reusable ingestion utilities.**
 
-Next: **Phase 6 — Independent Variant Cover Pipeline**. Gold is deliberately postponed until both sources have Bronze and Silver metadata models.
+Notebook 14, renamed `14_locg_ingestion_setup.ipynb`, ends at cell 92 after inspecting existing helper signatures. Start the planned `15_locg_incremental_ingestion.ipynb` with the proposed `get_record_key()` utility and its three single/composite-key assertions (previously proposed as cell 93). The utility and generic helper changes have not been implemented or validated yet.
 
-1. Resume `notebooks/03_locg_exploration.ipynb` and verify source access and usage permissions, available metadata, unique variant IDs and image URL completeness.
-2. Establish explicit Comic Vine–LoCG series and issue mappings; validate ambiguous matches.
-3. Design Bronze and Control schemas and implement initial variant metadata ingestion.
-4. Implement independent incremental change detection, request pacing and run tracking, reusing suitable existing helpers.
-5. Implement Silver variant transformations, quality tests and validated source relationships.
-6. Evaluate authorized image downloads and storage separately from metadata ingestion.
-7. Proceed to Phase 7 Gold integration once variant metadata is ready.
+1. Implement and validate single/composite key extraction.
+2. Inspect the current `get_control_state()` implementation and adapt it, followed by change detection and MERGE, one helper at a time.
+3. Validate existing Comic Vine single-key behavior before variant persistence.
+4. Prepare and persist the 144 pilot variants using the existing extraction results or a saved fixture if notebook memory is unavailable; avoid unnecessary HTTP requests.
+5. Implement synchronization confirmation, discovery and pacing, then integrate the complete LoCG flow in notebook 16.
+6. Implement and validate Silver variant transformations before Phase 7 Gold integration.
 
-Infrastructure deployment follows in Phase 8, serving and the web application in Phase 9, and production hardening in Phase 10. Public redistribution permissions and production LoCG access remain unverified.
+At this checkpoint, 23 volume mappings are initialized, one is active, 25 issue mappings are persisted and 25 issues are pending initial synchronization, based on the reported pilot workflow. No variant Bronze or Control rows have yet been persisted by this workflow. The remaining 22 volume URLs, production permissions, full dbt build and integrated LoCG execution are unresolved.
+
+Deployment follows in Phase 8, serving in Phase 9 and production hardening in Phase 10.
 
 ## Project Status
 
-| Component                                   | Status                                                              |
-| ------------------------------------------- | ------------------------------------------------------------------- |
-| Comic Vine exploration                      | Completed                                                           |
-| Initial volume ingestion                    | Completed                                                           |
-| BigQuery Bronze setup                       | Completed                                                           |
-| Volume control initialization               | Completed                                                           |
-| Volume change detection                     | Completed                                                           |
-| Python package modularization               | Implemented                                                         |
-| Incremental volume persistence              | Live new/updated/unchanged paths exercised                          |
-| Volume Control synchronization              | Manual recovery and corrected replay validated                      |
-| Independent issue Control state             | Implemented                                                         |
-| Durable downstream synchronization          | Integrated and validated                                            |
-| API usage tracking                          | Integrated; actual requests verified                                |
-| API rate limiting                           | Implemented; live extraction exercised                              |
-| Pipeline run and step tracking              | Integrated; successful run and controlled failure validated         |
-| Incremental issue ingestion                 | Live coordinator and early exit validated                           |
-| Issue detail ingestion                      | Initial backfill and live incremental coordinator validated         |
-| Pipeline coordinator integration            | Implemented in `pipeline.py` and `orchestration.py`                 |
-| End-to-end Comic Vine execution             | Successful unchanged-catalog run validated                          |
-| Idempotency and automatic failure recovery  | Deferred to Phase 10                                                |
-| Periodic reconciliation                     | Deferred to Phase 10                                                |
-| Source usage clarification                  | Current ingestion confirmed by owner; publication rights unverified |
-| dbt project and BigQuery connection         | Implemented and connectivity validated                              |
-| Silver volumes and issues                   | Implemented and validated                                           |
-| Silver issue details                        | 12-column projection implemented; final full build pending          |
-| dbt data quality tests                      | 58 defined; final full build result not recorded                    |
-| Intermediate entity normalization           | 12 views implemented; final full build pending                      |
-| Gold catalog transformations                | Planned for Phase 7 after variant metadata                          |
-| Infrastructure and orchestration deployment | Planned                                                             |
-| LoCG technical exploration                  | Proof of concept completed                                          |
-| Variant cover pipeline                      | Phase 6 next; Bronze and Silver before Gold                         |
-| Serving layer                               | Planned                                                             |
-| Web application                             | Planned                                                             |
+| Component                                   | Status                                                                 |
+| ------------------------------------------- | ---------------------------------------------------------------------- |
+| Comic Vine exploration                      | Completed                                                              |
+| Initial volume ingestion                    | Completed                                                              |
+| BigQuery Bronze setup                       | Completed                                                              |
+| Volume control initialization               | Completed                                                              |
+| Volume change detection                     | Completed                                                              |
+| Python package modularization               | Implemented                                                            |
+| Incremental volume persistence              | Live new/updated/unchanged paths exercised                             |
+| Volume Control synchronization              | Manual recovery and corrected replay validated                         |
+| Independent issue Control state             | Implemented                                                            |
+| Durable downstream synchronization          | Integrated and validated                                               |
+| API usage tracking                          | Integrated; actual requests verified                                   |
+| API rate limiting                           | Implemented; live extraction exercised                                 |
+| Pipeline run and step tracking              | Integrated; successful run and controlled failure validated            |
+| Incremental issue ingestion                 | Live coordinator and early exit validated                              |
+| Issue detail ingestion                      | Initial backfill and live incremental coordinator validated            |
+| Pipeline coordinator integration            | Implemented in `pipeline.py` and `orchestration.py`                    |
+| End-to-end Comic Vine execution             | Successful unchanged-catalog run validated                             |
+| Idempotency and automatic failure recovery  | Deferred to Phase 10                                                   |
+| Periodic reconciliation                     | Deferred to Phase 10                                                   |
+| Source usage clarification                  | Current ingestion confirmed by owner; publication rights unverified    |
+| dbt project and BigQuery connection         | Implemented and connectivity validated                                 |
+| Silver volumes and issues                   | Implemented and validated                                              |
+| Silver issue details                        | 12-column projection implemented; final full build pending             |
+| dbt data quality tests                      | 58 defined; final full build result not recorded                       |
+| Intermediate entity normalization           | 12 views implemented; final full build pending                         |
+| Gold catalog transformations                | Planned for Phase 7 after variant metadata                             |
+| Infrastructure and orchestration deployment | Planned                                                                |
+| LoCG technical exploration                  | Pilot extraction and matching validated                                |
+| LoCG volume source mapping                  | 23 initialized; one active pilot                                       |
+| LoCG issue source mapping                   | 25 pilot mappings persisted                                            |
+| LoCG issue scheduling                       | 25 pending; selector and nine scheduling cases validated               |
+| LoCG variant storage                        | Bronze, Control and staging tables created                             |
+| Composite-key utilities                     | Next task; not implemented                                             |
+| Variant cover pipeline                      | Phase 6 in progress; incremental persistence and orchestration pending |
+| Silver variant transformations              | Planned before Gold                                                    |
+| Serving layer                               | Planned                                                                |
+| Web application                             | Planned                                                                |
 
 This project is being developed incrementally as a practical exploration of modern data engineering patterns, cloud services, and efficient data ingestion strategies.
