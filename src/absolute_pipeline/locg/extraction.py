@@ -106,21 +106,7 @@ def extract_issue_number(issue_url: str) -> str:
     return match.group(1)
 
 
-def prepare_issue_records(volume_id: int, issue_urls: list[str]) -> list[dict]:
-    """Prepare regular-series candidates for matching against Comic Vine."""
-    records = []
-    seen_numbers = set()
-    for url in dict.fromkeys(issue_urls):
-        issue_number = extract_issue_number(url)
-        if issue_number in seen_numbers:
-            raise ValueError(f"Ambiguous issue number {issue_number} for volume {volume_id}.")
-        seen_numbers.add(issue_number)
-        records.append({
-            "volume_id": volume_id,
-            "issue_number": issue_number,
-            "locg_issue_url": url,
-        })
-    return records
+
 
 
 def fetch_issue_page(issue_url: str, *, timeout: int = REQUEST_TIMEOUT) -> str:
@@ -198,24 +184,3 @@ def extract_variant_covers(
 from datetime import date, datetime, timedelta
 
 
-def calculate_next_check_at(
-    store_date: date | None,
-    checked_at: datetime,
-) -> datetime:
-    """Calculate the next synchronization date based on issue age."""
-
-    if store_date is None:
-        interval_days = 7
-    else:
-        age_days = (checked_at.date() - store_date).days
-
-        if age_days <= 30:
-            interval_days = 1
-        elif age_days <= 90:
-            interval_days = 7
-        elif age_days <= 365:
-            interval_days = 30
-        else:
-            interval_days = 90
-
-    return checked_at + timedelta(days=interval_days)
